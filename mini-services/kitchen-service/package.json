@@ -1,0 +1,12 @@
+{
+  "name": "cafepulse-kitchen-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CafePulse realtime hub: kitchen display + live order feeds over socket.io",
+  "scripts": {
+    "dev": "bun --hot index.ts"
+  },
+  "dependencies": {
+    "socket.io": "^4.8.4"
+  }
+}

@@ -1,0 +1,574 @@
+   556→   556→                                onClick={() => openEditIngredient(ing)}
+   557→   557→                                aria-label={`${t("common.edit")} — ${localized}`}
+   558→   558→                                title={t("common.edit")}
+   559→   559→                              >
+   560→   560→                                <Pencil className="h-4 w-4" />
+   561→   561→                              </Button>
+   562→   562→                              <Button
+   563→   563→                                variant="ghost"
+   564→   564→                                size="icon"
+   565→   565→                                className="h-8 w-8 text-muted-foreground hover:text-destructive"
+   566→   566→                                onClick={() => setIngDeleting(ing)}
+   567→   567→                                aria-label={`${t("common.delete")} — ${localized}`}
+   568→   568→                                title={t("common.delete")}
+   569→   569→                              >
+   570→   570→                                <Trash2 className="h-4 w-4" />
+   571→   571→                              </Button>
+   572→   572→                            </div>
+   573→   573→                          </td>
+   574→   574→                        ) : null}
+   575→   575→                      </tr>
+   576→   576→                    );
+   577→   577→                  })}
+   578→   578→                </tbody>
+   579→   579→              </table>
+   580→   580→            </div>
+   581→   581→          )}
+   582→   582→        </CardContent>
+   583→   583→      </Card>
+   584→   584→
+   585→   585→      {/* ── Recipes ──────────────────────────────────────────────────────── */}
+   586→   586→      <Card className="border-border/80 shadow-sm">
+   587→   587→        <CardHeader className="pb-3">
+   588→   588→          <CardTitle className="flex items-center gap-2 text-base">
+   589→   589→            <UtensilsCrossed className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
+   590→   590→            {t("inventory.recipesTitle")}
+   591→   591→          </CardTitle>
+   592→   592→          <CardDescription>{t("inventory.recipesHint")}</CardDescription>
+   593→   593→        </CardHeader>
+   594→   594→        <CardContent>
+   595→   595→          {recipesData.loading && !recipesData.data ? (
+   596→   596→            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+   597→   597→              {Array.from({ length: 6 }).map((_, i) => (
+   598→   598→                <Skeleton key={i} className="h-16 w-full" />
+   599→   599→              ))}
+   600→   600→            </div>
+   601→   601→          ) : recipes.length === 0 ? (
+   602→   602→            <p className="py-8 text-center text-sm text-muted-foreground">
+   603→   603→              {t("inventory.recipesHint")}
+   604→   604→            </p>
+   605→   605→          ) : (
+   606→   606→            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+   607→   607→              {recipes.map((recipe) => {
+   608→   608→                const hasRecipe = recipe.lines.length > 0 || recipe.unitCost != null;
+   609→   609→                return (
+   610→   610→                  <div
+   611→   611→                    key={recipe.menuItemId}
+   612→   612→                    className="flex items-center gap-3 rounded-lg border bg-card p-3"
+   613→   613→                  >
+   614→   614→                    <div className="min-w-0 flex-1">
+   615→   615→                      <p className="truncate text-sm font-medium">{pick(recipe, "name")}</p>
+   616→   616→                      <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+   617→   617→                        <span>
+   618→   618→                          {t("margins.colPrice")}:{" "}
+   619→   619→                          <span className="font-medium text-foreground tabular-nums">
+   620→   620→                            {money(recipe.price)}
+   621→   621→                          </span>
+   622→   622→                        </span>
+   623→   623→                        <span>
+   624→   624→                          {t("inventory.totalCost")}:{" "}
+   625→   625→                          <span className="font-medium text-foreground tabular-nums">
+   626→   626→                            {money(recipe.costPerServing)}
+   627→   627→                          </span>
+   628→   628→                        </span>
+   629→   629→                      </div>
+   630→   630→                    </div>
+   631→   631→                    {!hasRecipe ? (
+   632→   632→                      <Badge variant="secondary" className="shrink-0 text-muted-foreground">
+   633→   633→                        {t("inventory.noRecipe")}
+   634→   634→                      </Badge>
+   635→   635→                    ) : null}
+   636→   636→                    {canWrite ? (
+   637→   637→                      <Button
+   638→   638→                        variant="ghost"
+   639→   639→                        size="icon"
+   640→   640→                        className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+   641→   641→                        onClick={() => openRecipe(recipe)}
+   642→   642→                        aria-label={`${t("common.edit")} — ${t("inventory.recipes")} — ${pick(recipe, "name")}`}
+   643→   643→                      >
+   644→   644→                        <Pencil className="h-4 w-4" />
+   645→   645→                      </Button>
+   646→   646→                    ) : null}
+   647→   647→                  </div>
+   648→   648→                );
+   649→   649→              })}
+   650→   650→            </div>
+   651→   651→          )}
+   652→   652→        </CardContent>
+   653→   653→      </Card>
+   654→   654→
+   655→   655→      {/* ── Movements log ────────────────────────────────────────────────── */}
+   656→   656→      <Card className="border-border/80 shadow-sm">
+   657→   657→        <CardHeader className="pb-3">
+   658→   658→          <CardTitle className="flex items-center gap-2 text-base">
+   659→   659→            <History className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
+   660→   660→            {t("inventory.movements")}
+   661→   661→          </CardTitle>
+   662→   662→        </CardHeader>
+   663→   663→        <CardContent className="p-0">
+   664→   664→          {movementsData.loading && !movementsData.data ? (
+   665→   665→            <div className="space-y-3 p-6">
+   666→   666→              {Array.from({ length: 5 }).map((_, i) => (
+   667→   667→                <Skeleton key={i} className="h-12 w-full" />
+   668→   668→              ))}
+   669→   669→            </div>
+   670→   670→          ) : movements.length === 0 ? (
+   671→   671→            <div className="flex flex-col items-center gap-3 py-16 text-center">
+   672→   672→              <History className="h-10 w-10 text-muted-foreground/50" aria-hidden="true" />
+   673→   673→              <p className="text-sm text-muted-foreground">{t("inventory.noMovements")}</p>
+   674→   674→            </div>
+   675→   675→          ) : (
+   676→   676→            <div className="custom-scrollbar max-h-96 overflow-auto print:max-h-none print:overflow-visible">
+   677→   677→              <table className="w-full min-w-140 text-sm">
+   678→   678→                <thead className="sticky top-0 z-10 bg-card">
+   679→   679→                  <tr className="border-b text-start text-xs uppercase tracking-wide text-muted-foreground">
+   680→   680→                    <th scope="col" className="px-4 py-3.5 text-start font-medium sm:ps-6">
+   681→   681→                      {t("inventory.colWhen")}
+   682→   682→                    </th>
+   683→   683→                    <th scope="col" className="px-4 py-3.5 text-start font-medium">
+   684→   684→                      {t("inventory.colIngredient")}
+   685→   685→                    </th>
+   686→   686→                    <th scope="col" className="px-4 py-3.5 text-end font-medium">
+   687→   687→                      {t("inventory.colDelta")}
+   688→   688→                    </th>
+   689→   689→                    <th scope="col" className="px-4 py-3.5 text-center font-medium">
+   690→   690→                      {t("inventory.colReason")}
+   691→   691→                    </th>
+   692→   692→                    <th scope="col" className="hidden px-4 py-3.5 text-start font-medium md:table-cell">
+   693→   693→                      {t("inventory.colNote")}
+   694→   694→                    </th>
+   695→   695→                    <th scope="col" className="px-4 py-3.5 text-start font-medium sm:pe-6">
+   696→   696→                      {t("inventory.colBy")}
+   697→   697→                    </th>
+   698→   698→                  </tr>
+   699→   699→                </thead>
+   700→   700→                <tbody>
+   701→   701→                  {movements.map((m) => {
+   702→   702→                    const ing = ingredientById.get(m.ingredientId);
+   703→   703→                    const reasonKey = REASON_KEYS[m.reason];
+   704→   704→                    return (
+   705→   705→                      <tr key={m.id} className="border-b transition-colors last:border-0 hover:bg-muted/40">
+   706→   706→                        <td className="whitespace-nowrap px-4 py-3 text-muted-foreground sm:ps-6">
+   707→   707→                          {formatRelative(m.createdAt, lang)}
+   708→   708→                        </td>
+   709→   709→                        <td className="max-w-44 truncate px-4 py-3 font-medium">
+   710→   710→                          {ing ? pick(ing, "name") : m.ingredientName}
+   711→   711→                        </td>
+   712→   712→                        <td
+   713→   713→                          className={cn(
+   714→   714→                            "whitespace-nowrap px-4 py-3 text-end font-medium tabular-nums",
+   715→   715→                            m.delta > 0
+   716→   716→                              ? "text-emerald-600 dark:text-emerald-400"
+   717→   717→                              : m.delta < 0
+   718→   718→                                ? "text-red-600 dark:text-red-400"
+   719→   719→                                : "text-muted-foreground"
+   720→   720→                          )}
+   721→   721→                          dir="ltr"
+   722→   722→                        >
+   723→   723→                          {m.delta > 0 ? "+" : m.delta < 0 ? "−" : ""}
+   724→   724→                          {formatNumber(Math.abs(m.delta), lang)}
+   725→   725→                        </td>
+   726→   726→                        <td className="px-4 py-3 text-center">
+   727→   727→                          <Badge
+   728→   728→                            variant="outline"
+   729→   729→                            className={cn(
+   730→   730→                              "font-medium",
+   731→   731→                              REASON_STYLES[m.reason] ??
+   732→   732→                                "border-border bg-muted text-muted-foreground"
+   733→   733→                            )}
+   734→   734→                          >
+   735→   735→                            {reasonKey ? t(reasonKey) : m.reason}
+   736→   736→                          </Badge>
+   737→   737→                        </td>
+   738→   738→                        <td className="hidden max-w-52 truncate px-4 py-3 text-muted-foreground md:table-cell">
+   739→   739→                          {m.note ?? "—"}
+   740→   740→                        </td>
+   741→   741→                        <td className="max-w-36 truncate px-4 py-3 text-muted-foreground sm:pe-6">
+   742→   742→                          {m.actorName}
+   743→   743→                        </td>
+   744→   744→                      </tr>
+   745→   745→                    );
+   746→   746→                  })}
+   747→   747→                </tbody>
+   748→   748→              </table>
+   749→   749→            </div>
+   750→   750→          )}
+   751→   751→        </CardContent>
+   752→   752→      </Card>
+   753→   753→
+   754→   754→      {/* ── Ingredient add/edit dialog ───────────────────────────────────── */}
+   755→   755→      <Dialog open={ingDialog !== null} onOpenChange={(open) => !open && setIngDialog(null)}>
+   756→   756→        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+   757→   757→          <DialogHeader>
+   758→   758→            <DialogTitle>
+   759→   759→              {ingDialog === "edit"
+   760→   760→                ? t("inventory.editIngredient")
+   761→   761→                : t("inventory.addIngredient")}
+   762→   762→            </DialogTitle>
+   763→   763→            <DialogDescription>{t("inventory.subtitle")}</DialogDescription>
+   764→   764→          </DialogHeader>
+   765→   765→          <form onSubmit={submitIngredient} className="space-y-4">
+   766→   766→            <div className="space-y-2">
+   767→   767→              <Label htmlFor="ing-name">{t("inventory.nameLabel")}</Label>
+   768→   768→              <Input
+   769→   769→                id="ing-name"
+   770→   770→                dir="ltr"
+   771→   771→                placeholder="e.g. Oat Milk"
+   772→   772→                value={ingForm.name}
+   773→   773→                onChange={(e) => setIngForm((f) => ({ ...f, name: e.target.value }))}
+   774→   774→                maxLength={60}
+   775→   775→                required
+   776→   776→              />
+   777→   777→            </div>
+   778→   778→            <div className="grid gap-4 sm:grid-cols-2">
+   779→   779→              <div className="space-y-2">
+   780→   780→                <Label htmlFor="ing-name-ar">{t("inventory.nameArLabel")}</Label>
+   781→   781→                <Input
+   782→   782→                  id="ing-name-ar"
+   783→   783→                  dir="rtl"
+   784→   784→                  value={ingForm.nameAr}
+   785→   785→                  onChange={(e) => setIngForm((f) => ({ ...f, nameAr: e.target.value }))}
+   786→   786→                  maxLength={60}
+   787→   787→                />
+   788→   788→              </div>
+   789→   789→              <div className="space-y-2">
+   790→   790→                <Label htmlFor="ing-name-fr">{t("inventory.nameFrLabel")}</Label>
+   791→   791→                <Input
+   792→   792→                  id="ing-name-fr"
+   793→   793→                  dir="ltr"
+   794→   794→                  value={ingForm.nameFr}
+   795→   795→                  onChange={(e) => setIngForm((f) => ({ ...f, nameFr: e.target.value }))}
+   796→   796→                  maxLength={60}
+   797→   797→                />
+   798→   798→              </div>
+   799→   799→            </div>
+   800→   800→            <div className="space-y-2">
+   801→   801→              <Label htmlFor="ing-unit">{t("inventory.unitLabel")}</Label>
+   802→   802→              <Select
+   803→   803→                value={ingForm.unit}
+   804→   804→                onValueChange={(v) =>
+   805→   805→                  setIngForm((f) => ({ ...f, unit: v as IngredientUnit }))
+   806→   806→                }
+   807→   807→              >
+   808→   808→                <SelectTrigger id="ing-unit" className="w-full">
+   809→   809→                  <SelectValue />
+   810→   810→                </SelectTrigger>
+   811→   811→                <SelectContent>
+   812→   812→                  {INGREDIENT_UNITS.map((u) => (
+   813→   813→                    <SelectItem key={u} value={u}>
+   814→   814→                      {t(unitKey(u))}
+   815→   815→                    </SelectItem>
+   816→   816→                  ))}
+   817→   817→                </SelectContent>
+   818→   818→              </Select>
+   819→   819→            </div>
+   820→   820→            <div className="grid gap-4 sm:grid-cols-3">
+   821→   821→              <div className="space-y-2">
+   822→   822→                <Label htmlFor="ing-cost">{t("inventory.unitCostLabel")}</Label>
+   823→   823→                <Input
+   824→   824→                  id="ing-cost"
+   825→   825→                  type="number"
+   826→   826→                  inputMode="decimal"
+   827→   827→                  step="0.001"
+   828→   828→                  min="0"
+   829→   829→                  dir="ltr"
+   830→   830→                  value={ingForm.unitCost}
+   831→   831→                  onChange={(e) => setIngForm((f) => ({ ...f, unitCost: e.target.value }))}
+   832→   832→                  required
+   833→   833→                />
+   834→   834→              </div>
+   835→   835→              <div className="space-y-2">
+   836→   836→                <Label htmlFor="ing-stock">{t("inventory.stockLabel")}</Label>
+   837→   837→                <Input
+   838→   838→                  id="ing-stock"
+   839→   839→                  type="number"
+   840→   840→                  inputMode="decimal"
+   841→   841→                  step="any"
+   842→   842→                  min="0"
+   843→   843→                  dir="ltr"
+   844→   844→                  value={ingForm.stockQty}
+   845→   845→                  onChange={(e) => setIngForm((f) => ({ ...f, stockQty: e.target.value }))}
+   846→   846→                />
+   847→   847→              </div>
+   848→   848→              <div className="space-y-2">
+   849→   849→                <Label htmlFor="ing-threshold">{t("inventory.thresholdLabel")}</Label>
+   850→   850→                <Input
+   851→   851→                  id="ing-threshold"
+   852→   852→                  type="number"
+   853→   853→                  inputMode="decimal"
+   854→   854→                  step="any"
+   855→   855→                  min="0"
+   856→   856→                  dir="ltr"
+   857→   857→                  value={ingForm.lowStockAt}
+   858→   858→                  onChange={(e) => setIngForm((f) => ({ ...f, lowStockAt: e.target.value }))}
+   859→   859→                />
+   860→   860→              </div>
+   861→   861→            </div>
+   862→   862→            <DialogFooter>
+   863→   863→              <Button type="submit" disabled={ingSubmitting} className="gap-2">
+   864→   864→                {ingSubmitting ? t("common.saving") : t("common.save")}
+   865→   865→              </Button>
+   866→   866→            </DialogFooter>
+   867→   867→          </form>
+   868→   868→        </DialogContent>
+   869→   869→      </Dialog>
+   870→   870→
+   871→   871→      {/* ── Restock dialog ───────────────────────────────────────────────── */}
+   872→   872→      <Dialog open={Boolean(restocking)} onOpenChange={(open) => !open && setRestocking(null)}>
+   873→   873→        <DialogContent className="sm:max-w-sm">
+   874→   874→          <DialogHeader>
+   875→   875→            <DialogTitle>
+   876→   876→              {t("inventory.restockTitle", {
+   877→   877→                name: restocking ? pick(restocking, "name") : "",
+   878→   878→              })}
+   879→   879→            </DialogTitle>
+   880→   880→            <DialogDescription>{t("inventory.restock")}</DialogDescription>
+   881→   881→          </DialogHeader>
+   882→   882→          <form onSubmit={submitRestock} className="space-y-4">
+   883→   883→            <div className="space-y-2">
+   884→   884→              <Label htmlFor="restock-qty">{t("inventory.restockQty")}</Label>
+   885→   885→              <Input
+   886→   886→                id="restock-qty"
+   887→   887→                type="number"
+   888→   888→                inputMode="decimal"
+   889→   889→                step="any"
+   890→   890→                min="0"
+   891→   891→                dir="ltr"
+   892→   892→                value={restockForm.qty}
+   893→   893→                onChange={(e) => setRestockForm((f) => ({ ...f, qty: e.target.value }))}
+   894→   894→                required
+   895→   895→                autoFocus
+   896→   896→              />
+   897→   897→            </div>
+   898→   898→            <div className="space-y-2">
+   899→   899→              <Label htmlFor="restock-note">{t("inventory.restockNote")}</Label>
+   900→   900→              <Input
+   901→   901→                id="restock-note"
+   902→   902→                value={restockForm.note}
+   903→   903→                onChange={(e) => setRestockForm((f) => ({ ...f, note: e.target.value }))}
+   904→   904→                maxLength={120}
+   905→   905→              />
+   906→   906→            </div>
+   907→   907→            <DialogFooter>
+   908→   908→              <Button type="submit" disabled={restockBusy} className="gap-2">
+   909→   909→                {restockBusy ? t("common.saving") : t("inventory.restock")}
+   910→   910→              </Button>
+   911→   911→            </DialogFooter>
+   912→   912→          </form>
+   913→   913→        </DialogContent>
+   914→   914→      </Dialog>
+   915→   915→
+   916→   916→      {/* ── Adjust dialog ────────────────────────────────────────────────── */}
+   917→   917→      <Dialog open={Boolean(adjusting)} onOpenChange={(open) => !open && setAdjusting(null)}>
+   918→   918→        <DialogContent className="sm:max-w-sm">
+   919→   919→          <DialogHeader>
+   920→   920→            <DialogTitle>
+   921→   921→              {t("inventory.adjustTitle", { name: adjusting ? pick(adjusting, "name") : "" })}
+   922→   922→            </DialogTitle>
+   923→   923→            <DialogDescription>{t("inventory.adjust")}</DialogDescription>
+   924→   924→          </DialogHeader>
+   925→   925→          <form onSubmit={submitAdjust} className="space-y-4">
+   926→   926→            <div className="space-y-2">
+   927→   927→              <Label htmlFor="adjust-qty">{t("inventory.adjustNewQty")}</Label>
+   928→   928→              <Input
+   929→   929→                id="adjust-qty"
+   930→   930→                type="number"
+   931→   931→                inputMode="decimal"
+   932→   932→                step="any"
+   933→   933→                min="0"
+   934→   934→                dir="ltr"
+   935→   935→                value={adjustForm.newQty}
+   936→   936→                onChange={(e) => setAdjustForm((f) => ({ ...f, newQty: e.target.value }))}
+   937→   937→                required
+   938→   938→                autoFocus
+   939→   939→              />
+   940→   940→            </div>
+   941→   941→            <div className="space-y-2">
+   942→   942→              <Label htmlFor="adjust-note">{t("inventory.restockNote")}</Label>
+   943→   943→              <Input
+   944→   944→                id="adjust-note"
+   945→   945→                value={adjustForm.note}
+   946→   946→                onChange={(e) => setAdjustForm((f) => ({ ...f, note: e.target.value }))}
+   947→   947→                maxLength={120}
+   948→   948→              />
+   949→   949→            </div>
+   950→   950→            <DialogFooter>
+   951→   951→              <Button type="submit" disabled={adjustBusy} className="gap-2">
+   952→   952→                {adjustBusy ? t("common.saving") : t("inventory.adjust")}
+   953→   953→              </Button>
+   954→   954→            </DialogFooter>
+   955→   955→          </form>
+   956→   956→        </DialogContent>
+   957→   957→      </Dialog>
+   958→   958→
+   959→   959→      {/* ── Ingredient delete confirm ────────────────────────────────────── */}
+   960→   960→      <AlertDialog open={Boolean(ingDeleting)} onOpenChange={(open) => !open && setIngDeleting(null)}>
+   961→   961→        <AlertDialogContent>
+   962→   962→          <AlertDialogHeader>
+   963→   963→            <AlertDialogTitle>
+   964→   964→              {t("inventory.deleteConfirmTitle", {
+   965→   965→                name: ingDeleting ? pick(ingDeleting, "name") : "",
+   966→   966→              })}
+   967→   967→            </AlertDialogTitle>
+   968→   968→            <AlertDialogDescription>{t("inventory.deleteConfirmDesc")}</AlertDialogDescription>
+   969→   969→          </AlertDialogHeader>
+   970→   970→          <AlertDialogFooter>
+   971→   971→            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+   972→   972→            <AlertDialogAction
+   973→   973→              onClick={() => void deleteIngredient()}
+   974→   974→              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+   975→   975→            >
+   976→   976→              {t("common.delete")}
+   977→   977→            </AlertDialogAction>
+   978→   978→          </AlertDialogFooter>
+   979→   979→        </AlertDialogContent>
+   980→   980→      </AlertDialog>
+   981→   981→
+   982→   982→      {/* ── Recipe editor dialog ─────────────────────────────────────────── */}
+   983→   983→      <Dialog open={Boolean(recipeEditing)} onOpenChange={(open) => !open && setRecipeEditing(null)}>
+   984→   984→        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+   985→   985→          <DialogHeader>
+   986→   986→            <DialogTitle>
+   987→   987→              {t("inventory.recipeFor", {
+   988→   988→                name: recipeEditing ? pick(recipeEditing, "name") : "",
+   989→   989→              })}
+   990→   990→            </DialogTitle>
+   991→   991→            <DialogDescription>{t("inventory.recipesHint")}</DialogDescription>
+   992→   992→          </DialogHeader>
+   993→   993→          <form onSubmit={submitRecipe} className="space-y-4">
+   994→   994→            {/* current ingredient lines */}
+   995→   995→            <div className="space-y-2.5">
+   996→   996→              {recipeLines.length === 0 ? (
+   997→   997→                <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
+   998→   998→                  {t("inventory.directCostHint")}
+   999→   999→                </p>
+  1000→  1000→              ) : (
+  1001→  1001→                recipeLines.map((line, i) => {
+  1002→  1002→                  const ing = ingredientById.get(line.ingredientId);
+  1003→  1003→                  const cost = lineCost(line);
+  1004→  1004→                  return (
+  1005→  1005→                    <div
+  1006→  1006→                      key={`${line.ingredientId}-${i}`}
+  1007→  1007→                      className="flex flex-wrap items-end gap-2 rounded-lg border p-2.5"
+  1008→  1008→                    >
+  1009→  1009→                      <div className="min-w-40 flex-1 space-y-1">
+  1010→  1010→                        <Label htmlFor={`recipe-line-ing-${i}`} className="text-xs">
+  1011→  1011→                          {t("inventory.colIngredient")}
+  1012→  1012→                        </Label>
+  1013→  1013→                        <Select
+  1014→  1014→                          value={line.ingredientId}
+  1015→  1015→                          onValueChange={(v) =>
+  1016→  1016→                            setRecipeLines((prev) =>
+  1017→  1017→                              prev.map((l, idx) => (idx === i ? { ...l, ingredientId: v } : l))
+  1018→  1018→                            )
+  1019→  1019→                          }
+  1020→  1020→                        >
+  1021→  1021→                          <SelectTrigger id={`recipe-line-ing-${i}`} className="w-full">
+  1022→  1022→                            <SelectValue />
+  1023→  1023→                          </SelectTrigger>
+  1024→  1024→                          <SelectContent>
+  1025→  1025→                            {ingredients.map((opt) => (
+  1026→  1026→                              <SelectItem key={opt.id} value={opt.id}>
+  1027→  1027→                                {pick(opt, "name")} ({t(unitKey(opt.unit))})
+  1028→  1028→                              </SelectItem>
+  1029→  1029→                            ))}
+  1030→  1030→                          </SelectContent>
+  1031→  1031→                        </Select>
+  1032→  1032→                      </div>
+  1033→  1033→                      <div className="w-28 space-y-1">
+  1034→  1034→                        <Label htmlFor={`recipe-line-qty-${i}`} className="text-xs">
+  1035→  1035→                          {t("inventory.qtyPerServing")}
+  1036→  1036→                        </Label>
+  1037→  1037→                        <Input
+  1038→  1038→                          id={`recipe-line-qty-${i}`}
+  1039→  1039→                          type="number"
+  1040→  1040→                          inputMode="decimal"
+  1041→  1041→                          step="any"
+  1042→  1042→                          min="0"
+  1043→  1043→                          dir="ltr"
+  1044→  1044→                          value={line.qty}
+  1045→  1045→                          onChange={(e) =>
+  1046→  1046→                            setRecipeLines((prev) =>
+  1047→  1047→                              prev.map((l, idx) => (idx === i ? { ...l, qty: e.target.value } : l))
+  1048→  1048→                            )
+  1049→  1049→                          }
+  1050→  1050→                        />
+  1051→  1051→                      </div>
+  1052→  1052→                      <div className="w-24 pb-2 text-end">
+  1053→  1053→                        <p className="text-xs text-muted-foreground">{t("inventory.lineCost")}</p>
+  1054→  1054→                        <p className="text-sm font-semibold tabular-nums" dir="ltr">
+  1055→  1055→                          {money(cost)}
+  1056→  1056→                        </p>
+  1057→  1057→                      </div>
+  1058→  1058→                      <Button
+  1059→  1059→                        type="button"
+  1060→  1060→                        variant="ghost"
+  1061→  1061→                        size="icon"
+  1062→  1062→                        className="h-9 w-9 text-muted-foreground hover:text-destructive"
+  1063→  1063→                        onClick={() =>
+  1064→  1064→                          setRecipeLines((prev) => prev.filter((_, idx) => idx !== i))
+  1065→  1065→                        }
+  1066→  1066→                        aria-label={`${t("common.delete")} — ${
+  1067→  1067→                          ing ? pick(ing, "name") : t("inventory.colIngredient")
+  1068→  1068→                        }`}
+  1069→  1069→                      >
+  1070→  1070→                        <Trash2 className="h-4 w-4" />
+  1071→  1071→                      </Button>
+  1072→  1072→                    </div>
+  1073→  1073→                  );
+  1074→  1074→                })
+  1075→  1075→              )}
+  1076→  1076→            </div>
+  1077→  1077→
+  1078→  1078→            <div className="flex flex-wrap items-center justify-between gap-2">
+  1079→  1079→              <Button
+  1080→  1080→                type="button"
+  1081→  1081→                variant="outline"
+  1082→  1082→                size="sm"
+  1083→  1083→                className="gap-1.5"
+  1084→  1084→                disabled={ingredients.length === 0}
+  1085→  1085→                onClick={() =>
+  1086→  1086→                  setRecipeLines((prev) => [
+  1087→  1087→                    ...prev,
+  1088→  1088→                    { ingredientId: ingredients[0]?.id ?? "", qty: "" },
+  1089→  1089→                  ])
+  1090→  1090→                }
+  1091→  1091→              >
+  1092→  1092→                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> {t("inventory.addLine")}
+  1093→  1093→              </Button>
+  1094→  1094→              <div className="flex items-center gap-3 rounded-lg bg-muted/50 px-3 py-2">
+  1095→  1095→                <span className="text-sm font-medium">{t("inventory.totalCost")}</span>
+  1096→  1096→                <span className="text-base font-bold tabular-nums" dir="ltr">
+  1097→  1097→                  {money(recipeTotal)}
+  1098→  1098→                </span>
+  1099→  1099→              </div>
+  1100→  1100→            </div>
+  1101→  1101→
+  1102→  1102→            <div className="space-y-2">
+  1103→  1103→              <Label htmlFor="recipe-direct-cost">{t("inventory.directCost")}</Label>
+  1104→  1104→              <Input
+  1105→  1105→                id="recipe-direct-cost"
+  1106→  1106→                type="number"
+  1107→  1107→                inputMode="decimal"
+  1108→  1108→                step="0.01"
+  1109→  1109→                min="0"
+  1110→  1110→                dir="ltr"
+  1111→  1111→                placeholder={t("inventory.directCostHint")}
+  1112→  1112→                value={directCost}
+  1113→  1113→                onChange={(e) => setDirectCost(e.target.value)}
+  1114→  1114→              />
+  1115→  1115→              <p className="text-xs text-muted-foreground">{t("inventory.directCostHint")}</p>
+  1116→  1116→            </div>
+  1117→  1117→
+  1118→  1118→            <DialogFooter>
+  1119→  1119→              <Button type="submit" disabled={recipeSaving} className="gap-2">
+  1120→  1120→                {recipeSaving ? t("common.saving") : t("inventory.saveRecipe")}
+  1121→  1121→              </Button>
+  1122→  1122→            </DialogFooter>
+  1123→  1123→          </form>
+  1124→  1124→        </DialogContent>
+  1125→  1125→      </Dialog>
+  1126→  1126→    </section>
+  1127→  1127→  );
+  1128→  1128→}
+  1129→  1129→

@@ -1,0 +1,517 @@
+// CafePulse — multi-tenant cafe management SaaS (Phase 5: Waste Tracking)
+// SQLite datasource: enum-like values are stored as strings and validated at the app layer.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id                String   @id @default(cuid())
+  name              String
+  slug              String   @unique
+  status            String   @default("TRIAL") // TRIAL | ACTIVE | SUSPENDED
+  plan              String   @default("FREE") // FREE | PRO | ENTERPRISE
+  currency          String   @default("USD") // ISO code: USD, EUR, MAD, SAR, AED, GBP...
+  taxRate           Float    @default(0) // percent applied on invoices (10 = 10%)
+  address           String?
+  phone             String?
+  autoPrintOnOrder  Boolean  @default(true) // auto-print ticket when a customer places an order
+  autoPrintOnSettle Boolean  @default(true) // auto-print invoice when an order is settled
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  users       User[]
+  categories  Category[]
+  menuItems   MenuItem[]
+  tables      CafeTable[]
+  sessions    TableSession[]
+  orders      Order[]
+  invoices    Invoice[]
+  ingredients Ingredient[]
+
+  // Phase 4 — Smart Module (predictive analytics + dynamic pricing)
+  weatherDays         WeatherDay[]
+  calendarEvents      CalendarEvent[]
+  pricingRules        PricingRule[]
+  priceAdjustmentLogs PriceAdjustmentLog[]
+  demandForecasts     DemandForecast[]
+
+  // Phase 5 — Waste Tracking module (scale/POS intake, ingredient-loss
+  // analysis, prep adjustments, surplus repurposing specials)
+  wasteLogs         WasteLog[]
+  prepAdjustments   PrepAdjustment[]
+  specialSuggestions SpecialSuggestion[]
+
+  @@index([status])
+}
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  passwordHash  String
+  name          String
+  role          String         @default("STAFF") // SUPER_ADMIN | OWNER | MANAGER | STAFF
+  tenantId      String?
+  tenant        Tenant?        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  refreshTokens RefreshToken[]
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model Category {
+  id        String     @id @default(cuid())
+  tenantId  String
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name      String // English (fallback)
+  nameAr    String?
+  nameFr    String?
+  sortOrder Int        @default(0)
+  createdAt DateTime   @default(now())
+  items     MenuItem[]
+  pricingRules PricingRule[]
+
+  @@index([tenantId])
+}
+
+model MenuItem {
+  id            String     @id @default(cuid())
+  tenantId      String
+  tenant        Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categoryId    String?
+  category      Category?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  name          String // English (fallback)
+  nameAr        String?
+  nameFr        String?
+  description   String?
+  descriptionAr String?
+  descriptionFr String?
+  price         Float
+  imageUrl      String?
+  available     Boolean    @default(true)
+  sortOrder     Int        @default(0)
+  trackStock    Boolean    @default(false)
+  stockCount    Int        @default(0)
+  lowStockAt    Int        @default(5)
+  unitCost      Float? // direct cost per serving when no recipe is defined (Phase 3)
+  tempPreference String   @default("NEUTRAL") // HOT | COLD | NEUTRAL — weather sensitivity for the demand engine (Phase 4)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  recipes              RecipeItem[]
+  priceAdjustmentLogs  PriceAdjustmentLog[]
+  demandForecasts      DemandForecast[]
+  cartLines            CartLine[]
+
+  @@index([tenantId])
+}
+
+model CafeTable {
+  id        String    @id @default(cuid())
+  tenantId  String
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  number    Int
+  label     String?
+  seats     Int       @default(2)
+  qrToken   String    @unique // unique token embedded in the table's QR code
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  orders    Order[]
+  sessions  TableSession[]
+
+  @@unique([tenantId, number])
+  @@index([tenantId])
+}
+
+// ── Table order sessions ─────────────────────────────────────────────────────
+// ONE row per table "sitting": opened lazily when a guest starts a cart or
+// places an order, closed when staff settles the bill. The guest shopping
+// cart (CartLine) is persisted HERE — bound to the table's session at the
+// database level — so every device scanning the same table QR shares one
+// cart and one live bill.
+
+model TableSession {
+  id            String    @id @default(cuid())
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tableId       String
+  table         CafeTable @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  status        String    @default("OPEN") // OPEN | CLOSED
+  openedAt      DateTime  @default(now())
+  closedAt      DateTime?
+  paymentMethod String? // CASH | CARD | MOBILE (captured when the bill was settled)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  orders    Order[]
+  cartLines CartLine[]
+
+  @@index([tenantId, status])
+  @@index([tableId, status])
+}
+
+/** One shared-cart line per menu item per session (DB-persisted guest cart). */
+model CartLine {
+  id         String       @id @default(cuid())
+  sessionId  String
+  session    TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  menuItemId String
+  menuItem   MenuItem     @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  qty        Int
+  notes      String?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  @@unique([sessionId, menuItemId])
+  @@index([sessionId])
+}
+
+model Order {
+  id            String      @id @default(cuid())
+  tenantId      String
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tableId       String?
+  table         CafeTable?  @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  sessionId     String? // the table sitting this order belongs to (bill grouping)
+  session       TableSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  orderNumber   Int
+  customerName  String
+  orderType     String      @default("DINE_IN") // DINE_IN | TAKEAWAY
+  status        String      @default("PENDING") // PENDING | PREPARING | READY | COMPLETED | CANCELLED
+  paymentStatus String      @default("UNPAID") // UNPAID | PAID
+  paymentMethod String? // CASH | CARD | MOBILE (set at settlement — Phase 3)
+  paidAt        DateTime?
+  notes         String?
+  total         Float
+  itemsJson     String // JSON snapshot: [{ menuItemId?, name, nameAr, nameFr, qty, price, notes }]
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  invoice       Invoice?
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+  @@index([sessionId])
+  @@index([tableId, paymentStatus])
+}
+
+model Invoice {
+  id          String    @id @default(cuid())
+  tenantId    String
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orderId     String    @unique
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  number      Int // sequential per tenant
+  subtotal    Float
+  taxRate     Float
+  taxAmount   Float
+  total       Float
+  currency    String
+  status      String    @default("UNPAID") // UNPAID | PAID
+  contentJson String // full receipt snapshot (tenant info, table, localized items)
+  printedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([tenantId, number])
+  @@index([tenantId, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorEmail String
+  actorName  String
+  action     String // e.g. TENANT_CREATED | TENANT_SUSPENDED | TENANT_ACTIVATED | PLAN_CHANGED
+  targetType String?
+  targetName String?
+  details    String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+// ── Phase 3: ingredient-level inventory & recipe stock tracking ──────────────
+
+model Ingredient {
+  id          String          @id @default(cuid())
+  tenantId    String
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name        String // English (fallback)
+  nameAr      String?
+  nameFr      String?
+  unit        String          @default("unit") // g | ml | unit
+  unitCost    Float           @default(0) // cost per 1 unit of measure
+  stockQty    Float           @default(0) // current stock (may go negative on consumption drift)
+  lowStockAt  Float           @default(0) // low-stock alert threshold
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  recipes     RecipeItem[]
+  movements   StockMovement[]
+
+  @@index([tenantId])
+}
+
+model RecipeItem {
+  id           String     @id @default(cuid())
+  menuItemId   String
+  menuItem     MenuItem   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  ingredientId String
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  qty          Float // quantity of the ingredient per one serving
+
+  @@unique([menuItemId, ingredientId])
+  @@index([ingredientId])
+}
+
+model StockMovement {
+  id           String      @id @default(cuid())
+  tenantId     String
+  ingredientId String
+  ingredient   Ingredient  @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  delta        Float // positive = restock, negative = consumption/adjustment
+  reason       String // RESTOCK | ORDER | ADJUSTMENT
+  refOrderId   String? // set when an order consumed the stock
+  note         String?
+  actorName    String // who performed the movement
+  createdAt    DateTime    @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, reason])
+}
+
+// ── Phase 4: Smart Module — predictive analytics & dynamic pricing ───────────
+
+/** One local weather day per tenant. SIMULATED rows are auto-generated; MANUAL rows (staff overrides) are never overwritten. */
+model WeatherDay {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  date      DateTime // start of the local day this row describes
+  condition String // SUNNY | PARTLY_CLOUDY | CLOUDY | RAINY | STORM | WINDY
+  tempHigh  Float
+  tempLow   Float
+  source    String   @default("SIMULATED") // SIMULATED | MANUAL
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, date])
+  @@index([tenantId, date])
+}
+
+/** Local calendar event that shifts demand for its day (festival, match, holiday...). */
+model CalendarEvent {
+  id           String   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  date         DateTime // start of the local event day
+  title        String
+  impactFactor Float    @default(1.2) // demand multiplier for that day (0.5–3)
+  notes        String?
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId, date])
+}
+
+/**
+ * Rules-based dynamic pricing rule. The best-matching active rule (highest
+ * priority, ties broken by newest) adjusts an item's price; a per-rule minimum
+ * margin floor guards profitability. Every applied adjustment is written to
+ * PriceAdjustmentLog for auditability.
+ */
+model PricingRule {
+  id              String    @id @default(cuid())
+  tenantId        String
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name            String
+  trigger         String // PEAK_HOURS | LOW_DEMAND | SCHEDULE
+  daysOfWeek      String    @default("0,1,2,3,4,5,6") // CSV of JS getDay() values (0=Sunday)
+  startMinute     Int       @default(0) // minutes from midnight, inclusive
+  endMinute       Int       @default(1439) // inclusive
+  scope           String    @default("ALL") // ALL | HIGH_MARGIN | CATEGORY
+  categoryId      String?
+  category        Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  marginThreshold Float     @default(50) // HIGH_MARGIN scope: base margin % >= threshold
+  adjustmentPct   Float // signed % applied to the base price (-90..+50)
+  minMarginPct    Float     @default(20) // guardrail: post-adjustment margin % floor
+  priority        Int       @default(0) // higher wins
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([tenantId, isActive])
+}
+
+/** Immutable record of every dynamic price adjustment applied to an item. */
+model PriceAdjustmentLog {
+  id             String    @id @default(cuid())
+  tenantId       String
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menuItemId     String?
+  menuItem       MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  itemName       String // snapshot
+  ruleId         String?
+  ruleName       String // snapshot
+  basePrice      Float
+  adjustedPrice  Float
+  adjustmentPct  Float
+  finalMarginPct Float
+  clamped        Boolean   @default(false) // guardrail clamped the adjustment
+  source         String    @default("ORDER") // ORDER | PREVIEW
+  createdAt      DateTime  @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, menuItemId])
+}
+
+/**
+ * One demand-forecast row per menu item per horizon day per run. Every row
+ * persists its predictive confidence score and factor breakdown — this table
+ * IS the confidence audit trail (queryable, tenant-isolated).
+ */
+model DemandForecast {
+  id              String    @id @default(cuid())
+  tenantId        String
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menuItemId      String?
+  menuItem        MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  itemName        String // snapshot
+  runId           String // groups all rows of one forecast run
+  forecastDate    DateTime // start of the forecast day
+  predictedDemand Float
+  suggestedPrep   Int
+  expectedSurplus Float // prep − predicted (waste estimate)
+  confidence      Float // 0–1 predictive confidence score (audited)
+  baseDemand      Float // EMA of historical daily qty
+  trendFactor     Float
+  dowFactor       Float // day-of-week multiplier
+  weatherFactor   Float
+  eventFactor     Float
+  weatherCondition String?
+  sampleDays      Int // tenant-wide days with sales in the window
+  sampleQty       Int // item qty sold in the window
+  createdAt       DateTime  @default(now())
+
+  @@index([tenantId, runId])
+  @@index([tenantId, forecastDate])
+}
+
+// ── Phase 5: Waste Tracking module ───────────────────────────────────────────
+
+/**
+ * One discarded-item event, captured from a kitchen SCALE reading (weight),
+ * a POS quick-log (wrong order / customer return) or a MANUAL entry.
+ *
+ * The analysis engine expands the discarded amount against the item's recipe
+ * standard into per-ingredient loss lines (ingredientLossJson) with the exact
+ * cost — so "340 g of cappuccino down the drain" becomes "18 g beans + 150 ml
+ * milk lost, $0.41". Raw ingredient waste (expired milk etc.) logs directly
+ * against the ingredient instead of a menu item.
+ */
+model WasteLog {
+  id               String    @id @default(cuid())
+  tenantId         String
+  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  kind             String    @default("MENU_ITEM") // MENU_ITEM | INGREDIENT
+  menuItemId       String? // which menu item was discarded
+  itemName         String // snapshot ("—" for ingredient waste)
+  ingredientId     String? // set for raw-ingredient waste
+  ingredientName   String? // snapshot
+  source           String // SCALE | POS | MANUAL
+  reason           String // OVER_PREP | EXPIRED | SPILLED | QUALITY | CUSTOMER_RETURN | PREP_ERROR | OTHER
+  shift            String // MORNING | AFTERNOON | EVENING
+  weightGrams      Float? // measured scale weight (grams) when captured
+  servings         Float // servings (menu items) or units/ml-g (ingredients) wasted
+  method           String // WEIGHT | SERVINGS — how servings were derived
+  ingredientLossJson String // analysis snapshot: [{ingredientId,name,unit,qty,unitCost,cost}]
+  estimatedCost    Float // total cost of the loss (recipe-derived)
+  note             String?
+  actorName        String
+  createdAt        DateTime  @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, menuItemId])
+  @@index([tenantId, reason])
+}
+
+/**
+ * Prep-quantity adjustment suggestion for one menu item, generated by the
+ * waste-vs-demand engine: compares over-prep waste share against sold demand
+ * and recommends a lower (or maintained) daily prep level. Confidence and the
+ * full factor breakdown are persisted for auditability, mirroring the Phase 4
+ * forecast audit trail.
+ */
+model PrepAdjustment {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menuItemId      String
+  itemName        String // snapshot
+  currentPrep     Int // prep level implied by current behaviour (+ forecast, if any)
+  suggestedPrep   Int // engine recommendation
+  demandAvg       Float // EMA of daily sold qty over the window
+  soldQty         Int
+  wasteQty        Int // all-waste servings in the window
+  overPrepWasteQty Int // OVER_PREP + EXPIRED servings only (actionable excess)
+  windowDays      Int
+  dailySaving     Float // est. cost recovered per day if adopted
+  confidence      Float // 0–1
+  status          String   @default("PENDING") // PENDING | ACCEPTED | DISMISSED
+  createdAt       DateTime @default(now())
+
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt])
+}
+
+/**
+ * AI-assisted "surplus rescue" special: the engine detects ingredients whose
+ * stock outlives their consumption rate (days-of-stock above threshold), picks
+ * the best-selling recipe that consumes them and proposes a limited-time menu
+ * special priced to convert would-be waste into margin. Names/descriptions are
+ * LLM-generated (with deterministic fallbacks) in all three CaféPulse languages.
+ */
+model SpecialSuggestion {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name            String
+  nameAr          String?
+  nameFr          String?
+  description     String
+  descriptionAr   String?
+  descriptionFr   String?
+  baseMenuItemId  String? // the recipe this special re-mixes
+  baseItemName    String // snapshot
+  surplusIngredientId String
+  surplusIngredientName String // snapshot
+  surplusQty      Float // ingredient qty beyond the days-of-stock threshold
+  servingsFromSurplus Float // servings the surplus alone can fund
+  compositionJson String // [{ingredientId,name,unit,qty,unitCost,cost}] per serving
+  estimatedCost   Float // per serving
+  suggestedPrice  Float
+  marginPct       Float
+  potentialRecovery Float // cost value of the surplus the special can recover
+  confidence      Float // 0–1
+  source          String   @default("AI") // AI | RULE
+  status          String   @default("PENDING") // PENDING | PUBLISHED | DISMISSED
+  publishedMenuItemId String? // set when published to the real menu
+  createdAt       DateTime @default(now())
+
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt])
+}

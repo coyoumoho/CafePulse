@@ -1,0 +1,702 @@
+    55→    55→import { RefreshButton } from "@/components/shared/refresh-button";
+    56→    56→import { apiDelete, apiPatch, apiPost, refreshSession } from "@/lib/api";
+    57→    57→import { useApiData } from "@/lib/use-api-data";
+    58→    58→import { can } from "@/lib/permissions";
+    59→    59→import { useAuthStore } from "@/store/auth";
+    60→    60→import { useI18n } from "@/lib/i18n";
+    61→    61→import { cn } from "@/lib/utils";
+    62→    62→import type { CategoryDTO, MenuItemDTO } from "@/lib/types";
+    63→    63→
+    64→    64→/* ------------------------------ item dialog form ------------------------------ */
+    65→    65→
+    66→    66→interface ItemFormState {
+    67→    67→  name: string;
+    68→    68→  nameAr: string;
+    69→    69→  nameFr: string;
+    70→    70→  description: string;
+    71→    71→  descriptionAr: string;
+    72→    72→  descriptionFr: string;
+    73→    73→  categoryId: string; // "none" = uncategorized
+    74→    74→  price: string;
+    75→    75→  imageUrl: string;
+    76→    76→  available: boolean;
+    77→    77→  trackStock: boolean;
+    78→    78→  stockCount: string;
+    79→    79→  lowStockAt: string;
+    80→    80→}
+    81→    81→
+    82→    82→const EMPTY_ITEM_FORM: ItemFormState = {
+    83→    83→  name: "",
+    84→    84→  nameAr: "",
+    85→    85→  nameFr: "",
+    86→    86→  description: "",
+    87→    87→  descriptionAr: "",
+    88→    88→  descriptionFr: "",
+    89→    89→  categoryId: "none",
+    90→    90→  price: "",
+    91→    91→  imageUrl: "",
+    92→    92→  available: true,
+    93→    93→  trackStock: false,
+    94→    94→  stockCount: "0",
+    95→    95→  lowStockAt: "5",
+    96→    96→};
+    97→    97→
+    98→    98→function itemFormFromItem(item: MenuItemDTO): ItemFormState {
+    99→    99→  return {
+   100→   100→    name: item.name,
+   101→   101→    nameAr: item.nameAr ?? "",
+   102→   102→    nameFr: item.nameFr ?? "",
+   103→   103→    description: item.description ?? "",
+   104→   104→    descriptionAr: item.descriptionAr ?? "",
+   105→   105→    descriptionFr: item.descriptionFr ?? "",
+   106→   106→    categoryId: item.categoryId ?? "none",
+   107→   107→    price: String(item.price),
+   108→   108→    imageUrl: item.imageUrl ?? "",
+   109→   109→    available: item.available,
+   110→   110→    trackStock: item.trackStock,
+   111→   111→    stockCount: String(item.stockCount),
+   112→   112→    lowStockAt: String(item.lowStockAt),
+   113→   113→  };
+   114→   114→}
+   115→   115→
+   116→   116→/* ------------------------------ small pieces ------------------------------ */
+   117→   117→
+   118→   118→/** Rounded image thumbnail with a graceful muted fallback. */
+   119→   119→function ItemThumb({ item, size = "h-11 w-11" }: { item: MenuItemDTO; size?: string }) {
+   120→   120→  const [broken, setBroken] = useState(false);
+   121→   121→  const { pick } = useI18n();
+   122→   122→  if (!item.imageUrl || broken) {
+   123→   123→    return (
+   124→   124→      <div
+   125→   125→        className={cn(
+   126→   126→          "flex shrink-0 items-center justify-center rounded-lg border bg-muted/60 text-muted-foreground/70",
+   127→   127→          size
+   128→   128→        )}
+   129→   129→        aria-hidden="true"
+   130→   130→      >
+   131→   131→        <ImageOff className="h-4 w-4" />
+   132→   132→      </div>
+   133→   133→    );
+   134→   134→  }
+   135→   135→  return (
+   136→   136→    <img
+   137→   137→      src={item.imageUrl}
+   138→   138→      alt={pick(item, "name")}
+   139→   139→      className={cn("shrink-0 rounded-lg border object-cover", size)}
+   140→   140→      loading="lazy"
+   141→   141→      onError={() => setBroken(true)}
+   142→   142→    />
+   143→   143→  );
+   144→   144→}
+   145→   145→
+   146→   146→/* ------------------------------ component ------------------------------ */
+   147→   147→
+   148→   148→export function MenuManager() {
+   149→   149→  const { t, pick } = useI18n();
+   150→   150→
+   151→   151→  // Role gating (mirrors the server's permission matrix — the API is the
+   152→   152→  // real enforcement point, this only hides controls).
+   153→   153→  const role = useAuthStore((s) => s.user?.role);
+   154→   154→  const canWrite = can(role, "menu:write");
+   155→   155→  const canDelete = can(role, "menu:delete");
+   156→   156→
+   157→   157→  const cats = useApiData<{ categories: CategoryDTO[] }>(
+   158→   158→    "/api/tenant/categories",
+   159→   159→    t("menu.loadError")
+   160→   160→  );
+   161→   161→  const itemsData = useApiData<{ items: MenuItemDTO[] }>("/api/tenant/menu", t("menu.loadError"));
+   162→   162→
+   163→   163→  const categories = cats.data?.categories ?? [];
+   164→   164→  const items = itemsData.data?.items ?? [];
+   165→   165→
+   166→   166→  const setItems = (updater: (prev: MenuItemDTO[]) => MenuItemDTO[]) => {
+   167→   167→    itemsData.setData((prev) => (prev ? { items: updater(prev.items) } : prev));
+   168→   168→  };
+   169→   169→  const applyItem = (item: MenuItemDTO) => {
+   170→   170→    setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)));
+   171→   171→  };
+   172→   172→
+   173→   173→  /* -- filters -- */
+   174→   174→  const [query, setQuery] = useState("");
+   175→   175→  const [categoryFilter, setCategoryFilter] = useState("all");
+   176→   176→
+   177→   177→  const categoryById = useMemo(() => {
+   178→   178→    const map = new Map<string, CategoryDTO>();
+   179→   179→    for (const c of categories) map.set(c.id, c);
+   180→   180→    return map;
+   181→   181→  }, [categories]);
+   182→   182→
+   183→   183→  const visibleItems = useMemo(() => {
+   184→   184→    const q = query.trim().toLowerCase();
+   185→   185→    return items.filter((item) => {
+   186→   186→      if (categoryFilter !== "all" && (item.categoryId ?? "none") !== categoryFilter) return false;
+   187→   187→      if (!q) return true;
+   188→   188→      return [item.name, item.nameAr, item.nameFr, item.description]
+   189→   189→        .filter(Boolean)
+   190→   190→        .some((v) => v!.toLowerCase().includes(q));
+   191→   191→    });
+   192→   192→  }, [items, query, categoryFilter]);
+   193→   193→
+   194→   194→  /* -- category dialog -- */
+   195→   195→  const [catDialog, setCatDialog] = useState<"add" | "edit" | null>(null);
+   196→   196→  const [catEditing, setCatEditing] = useState<CategoryDTO | null>(null);
+   197→   197→  const [catForm, setCatForm] = useState({ name: "", nameAr: "", nameFr: "" });
+   198→   198→  const [catSubmitting, setCatSubmitting] = useState(false);
+   199→   199→  const [catDeleting, setCatDeleting] = useState<CategoryDTO | null>(null);
+   200→   200→
+   201→   201→  function openAddCategory() {
+   202→   202→    setCatForm({ name: "", nameAr: "", nameFr: "" });
+   203→   203→    setCatEditing(null);
+   204→   204→    setCatDialog("add");
+   205→   205→  }
+   206→   206→  function openEditCategory(c: CategoryDTO) {
+   207→   207→    setCatForm({ name: c.name, nameAr: c.nameAr ?? "", nameFr: c.nameFr ?? "" });
+   208→   208→    setCatEditing(c);
+   209→   209→    setCatDialog("edit");
+   210→   210→  }
+   211→   211→
+   212→   212→  async function submitCategory(e: React.FormEvent) {
+   213→   213→    e.preventDefault();
+   214→   214→    if (catSubmitting || !catDialog) return;
+   215→   215→    const name = catForm.name.trim();
+   216→   216→    if (name.length < 2 || name.length > 60) {
+   217→   217→      toast.error(t("menu.nameRequired"));
+   218→   218→      return;
+   219→   219→    }
+   220→   220→    setCatSubmitting(true);
+   221→   221→    // Empty strings clear the translation server-side ("" → null); omitting
+   222→   222→    // the field would leave it unchanged, which would break clearing in edit mode.
+   223→   223→    const payload = { name, nameAr: catForm.nameAr.trim(), nameFr: catForm.nameFr.trim() };
+   224→   224→    const res =
+   225→   225→      catDialog === "add"
+   226→   226→        ? await apiPost<{ category: CategoryDTO }>("/api/tenant/categories", payload)
+   227→   227→        : await apiPatch<{ category: CategoryDTO }>(`/api/tenant/categories/${catEditing?.id}`, payload);
+   228→   228→    setCatSubmitting(false);
+   229→   229→    if (res.ok && res.data) {
+   230→   230→      if (catDialog === "add") {
+   231→   231→        cats.setData((prev) =>
+   232→   232→          prev ? { categories: [...prev.categories, res.data!.category] } : prev
+   233→   233→        );
+   234→   234→      } else {
+   235→   235→        cats.setData((prev) =>
+   236→   236→          prev
+   237→   237→            ? {
+   238→   238→                categories: prev.categories.map((c) =>
+   239→   239→                  c.id === res.data!.category.id ? { ...c, ...res.data!.category } : c
+   240→   240→                ),
+   241→   241→              }
+   242→   242→            : prev
+   243→   243→        );
+   244→   244→      }
+   245→   245→      toast.success(t("menu.categorySaved"));
+   246→   246→      setCatDialog(null);
+   247→   247→    } else {
+   248→   248→      toast.error(res.error ?? t("menu.categorySaveFailed"));
+   249→   249→    }
+   250→   250→  }
+   251→   251→
+   252→   252→  async function deleteCategory() {
+   253→   253→    if (!catDeleting) return;
+   254→   254→    const target = catDeleting;
+   255→   255→    setCatDeleting(null);
+   256→   256→    const res = await apiDelete(`/api/tenant/categories/${target.id}`);
+   257→   257→    if (res.ok) {
+   258→   258→      cats.setData((prev) =>
+   259→   259→        prev ? { categories: prev.categories.filter((c) => c.id !== target.id) } : prev
+   260→   260→      );
+   261→   261→      toast.success(t("menu.categoryDeleted"));
+   262→   262→      if (categoryFilter === target.id) setCategoryFilter("all");
+   263→   263→    } else if (res.status === 409) {
+   264→   264→      toast.error(t("menu.deleteCategoryInUse"));
+   265→   265→    } else {
+   266→   266→      toast.error(res.error ?? t("menu.categoryDeleteFailed"));
+   267→   267→    }
+   268→   268→  }
+   269→   269→
+   270→   270→  /** Swap a category with its neighbor (both get each other's sortOrder). */
+   271→   271→  async function moveCategory(index: number, dir: -1 | 1) {
+   272→   272→    const list = categories;
+   273→   273→    const j = index + dir;
+   274→   274→    if (j < 0 || j >= list.length) return;
+   275→   275→    const a = list[index];
+   276→   276→    const b = list[j];
+   277→   277→    // Optimistic swap.
+   278→   278→    cats.setData((prev) => {
+   279→   279→      if (!prev) return prev;
+   280→   280→      const next = [...prev.categories];
+   281→   281→      [next[index], next[j]] = [next[j], next[index]];
+   282→   282→      return { categories: next };
+   283→   283→    });
+   284→   284→    const [ra, rb] = await Promise.all([
+   285→   285→      apiPatch(`/api/tenant/categories/${a.id}`, { sortOrder: b.sortOrder }),
+   286→   286→      apiPatch(`/api/tenant/categories/${b.id}`, { sortOrder: a.sortOrder }),
+   287→   287→    ]);
+   288→   288→    if (!ra.ok || !rb.ok) {
+   289→   289→      toast.error(t("menu.reorderFailed"));
+   290→   290→      void cats.refresh();
+   291→   291→    }
+   292→   292→  }
+   293→   293→
+   294→   294→  /* -- item dialog -- */
+   295→   295→  const [itemDialogOpen, setItemDialogOpen] = useState(false);
+   296→   296→  const [editingItem, setEditingItem] = useState<MenuItemDTO | null>(null);
+   297→   297→  const [itemForm, setItemForm] = useState<ItemFormState>(EMPTY_ITEM_FORM);
+   298→   298→  const [itemSubmitting, setItemSubmitting] = useState(false);
+   299→   299→  const [uploading, setUploading] = useState(false);
+   300→   300→  const fileInputRef = useRef<HTMLInputElement>(null);
+   301→   301→  const [itemDeleting, setItemDeleting] = useState<MenuItemDTO | null>(null);
+   302→   302→
+   303→   303→  function openAddItem() {
+   304→   304→    setEditingItem(null);
+   305→   305→    setItemForm({ ...EMPTY_ITEM_FORM });
+   306→   306→    setItemDialogOpen(true);
+   307→   307→  }
+   308→   308→  function openEditItem(item: MenuItemDTO) {
+   309→   309→    setEditingItem(item);
+   310→   310→    setItemForm(itemFormFromItem(item));
+   311→   311→    setItemDialogOpen(true);
+   312→   312→  }
+   313→   313→
+   314→   314→  async function handleImageUpload(file: File) {
+   315→   315→    setUploading(true);
+   316→   316→    try {
+   317→   317→      const fd = new FormData();
+   318→   318→      fd.append("file", file);
+   319→   319→      // Plain fetch (multipart) — NOT apiPost. One silent refresh+retry on 401.
+   320→   320→      let res = await fetch("/api/uploads", { method: "POST", body: fd, credentials: "same-origin" });
+   321→   321→      if (res.status === 401 && (await refreshSession())) {
+   322→   322→        res = await fetch("/api/uploads", { method: "POST", body: fd, credentials: "same-origin" });
+   323→   323→      }
+   324→   324→      const data = (await res.json().catch(() => null)) as { url?: string; error?: string } | null;
+   325→   325→      if (res.ok && data?.url) {
+   326→   326→        setItemForm((f) => ({ ...f, imageUrl: data.url! }));
+   327→   327→      } else {
+   328→   328→        toast.error(data?.error ?? t("menu.uploadFailed"));
+   329→   329→      }
+   330→   330→    } catch {
+   331→   331→      toast.error(t("menu.uploadFailed"));
+   332→   332→    } finally {
+   333→   333→      setUploading(false);
+   334→   334→      if (fileInputRef.current) fileInputRef.current.value = "";
+   335→   335→    }
+   336→   336→  }
+   337→   337→
+   338→   338→  async function submitItem(e: React.FormEvent) {
+   339→   339→    e.preventDefault();
+   340→   340→    if (itemSubmitting) return;
+   341→   341→
+   342→   342→    // The API requires the English/base name — when the operator only typed
+   343→   343→    // the Arabic name, use it as the base.
+   344→   344→    const name = itemForm.name.trim() || itemForm.nameAr.trim();
+   345→   345→    if (name.length < 2 || name.length > 60) {
+   346→   346→      toast.error(t("menu.nameRequired"));
+   347→   347→      return;
+   348→   348→    }
+   349→   349→    const price = Number(itemForm.price);
+   350→   350→    if (!Number.isFinite(price) || price < 0.01 || price > 10000) {
+   351→   351→      toast.error(t("menu.priceInvalid"));
+   352→   352→      return;
+   353→   353→    }
+   354→   354→
+   355→   355→    const payload = {
+   356→   356→      name,
+   357→   357→      // Empty strings clear the field server-side ("" → null).
+   358→   358→      nameAr: itemForm.nameAr.trim(),
+   359→   359→      nameFr: itemForm.nameFr.trim(),
+   360→   360→      description: itemForm.description.trim(),
+   361→   361→      descriptionAr: itemForm.descriptionAr.trim(),
+   362→   362→      descriptionFr: itemForm.descriptionFr.trim(),
+   363→   363→      categoryId: itemForm.categoryId === "none" ? null : itemForm.categoryId,
+   364→   364→      price,
+   365→   365→      imageUrl: itemForm.imageUrl.trim(),
+   366→   366→      available: itemForm.available,
+   367→   367→      trackStock: itemForm.trackStock,
+   368→   368→      ...(itemForm.trackStock
+   369→   369→        ? {
+   370→   370→            stockCount: Math.max(0, Math.trunc(Number(itemForm.stockCount) || 0)),
+   371→   371→            lowStockAt: Math.max(0, Math.trunc(Number(itemForm.lowStockAt) || 0)),
+   372→   372→          }
+   373→   373→        : {}),
+   374→   374→    };
+   375→   375→
+   376→   376→    setItemSubmitting(true);
+   377→   377→    const res = editingItem
+   378→   378→      ? await apiPatch<{ item: MenuItemDTO }>(`/api/tenant/menu/${editingItem.id}`, payload)
+   379→   379→      : await apiPost<{ item: MenuItemDTO }>("/api/tenant/menu", payload);
+   380→   380→    setItemSubmitting(false);
+   381→   381→
+   382→   382→    if (res.ok && res.data) {
+   383→   383→      const saved = res.data.item;
+   384→   384→      toast.success(
+   385→   385→        editingItem ? t("menu.itemUpdated", { name: pick(saved, "name") }) : t("menu.itemAdded", { name: pick(saved, "name") })
+   386→   386→      );
+   387→   387→      setItemDialogOpen(false);
+   388→   388→      // Re-fetch to keep the exact (category, sortOrder) ordering from the API.
+   389→   389→      void itemsData.refresh();
+   390→   390→    } else {
+   391→   391→      toast.error(res.error ?? t("menu.itemSaveFailed"));
+   392→   392→    }
+   393→   393→  }
+   394→   394→
+   395→   395→  async function deleteItem() {
+   396→   396→    if (!itemDeleting) return;
+   397→   397→    const target = itemDeleting;
+   398→   398→    setItemDeleting(null);
+   399→   399→    const res = await apiDelete(`/api/tenant/menu/${target.id}`);
+   400→   400→    if (res.ok) {
+   401→   401→      setItems((prev) => prev.filter((i) => i.id !== target.id));
+   402→   402→      toast.success(t("menu.itemDeleted", { name: pick(target, "name") }));
+   403→   403→    } else {
+   404→   404→      toast.error(res.error ?? t("menu.itemDeleteFailed"));
+   405→   405→    }
+   406→   406→  }
+   407→   407→
+   408→   408→  async function toggleAvailable(item: MenuItemDTO, available: boolean) {
+   409→   409→    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, available } : i)));
+   410→   410→    const res = await apiPatch<{ item: MenuItemDTO }>(`/api/tenant/menu/${item.id}`, { available });
+   411→   411→    if (res.ok && res.data) {
+   412→   412→      applyItem(res.data.item);
+   413→   413→      toast.success(
+   414→   414→        available
+   415→   415→          ? t("menu.availableOn", { name: pick(item, "name") })
+   416→   416→          : t("menu.availableOff", { name: pick(item, "name") })
+   417→   417→      );
+   418→   418→    } else {
+   419→   419→      setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, available: !available } : i)));
+   420→   420→      toast.error(res.error ?? t("menu.availableFailed"));
+   421→   421→    }
+   422→   422→  }
+   423→   423→
+   424→   424→  /* -- inline price editing (realtime price adjustment) -- */
+   425→   425→  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+   426→   426→  const [savingPriceId, setSavingPriceId] = useState<string | null>(null);
+   427→   427→
+   428→   428→  async function commitPrice(item: MenuItemDTO, draft: string) {
+   429→   429→    setPriceDrafts((prev) => {
+   430→   430→      const next = { ...prev };
+   431→   431→      delete next[item.id];
+   432→   432→      return next;
+   433→   433→    });
+   434→   434→    const price = Number(draft);
+   435→   435→    if (!Number.isFinite(price) || price < 0.01 || price > 10000) {
+   436→   436→      toast.error(t("menu.priceInvalid"));
+   437→   437→      return;
+   438→   438→    }
+   439→   439→    if (Math.abs(price - item.price) < 0.005) return; // unchanged
+   440→   440→
+   441→   441→    const previous = item.price;
+   442→   442→    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, price } : i))); // optimistic
+   443→   443→    setSavingPriceId(item.id);
+   444→   444→    const res = await apiPatch<{ item: MenuItemDTO }>(`/api/tenant/menu/${item.id}`, { price });
+   445→   445→    setSavingPriceId(null);
+   446→   446→    if (res.ok && res.data) {
+   447→   447→      applyItem(res.data.item);
+   448→   448→      toast.success(t("menu.priceUpdated", { name: pick(item, "name"), price: res.data.item.price.toFixed(2) }));
+   449→   449→    } else {
+   450→   450→      setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, price: previous } : i)));
+   451→   451→      toast.error(res.error ?? t("menu.priceSaveFailed"));
+   452→   452→    }
+   453→   453→  }
+   454→   454→
+   455→   455→  /* ------------------------------ render ------------------------------ */
+   456→   456→
+   457→   457→  const catError = cats.error;
+   458→   458→  const itemsError = itemsData.error;
+   459→   459→
+   460→   460→  return (
+   461→   461→    <section aria-labelledby="menu-heading" className="space-y-6">
+   462→   462→      <div className="flex flex-wrap items-end justify-between gap-3">
+   463→   463→        <div>
+   464→   464→          <h1 id="menu-heading" className="flex items-center gap-2.5 text-2xl font-bold tracking-tight sm:text-3xl">
+   465→   465→            <UtensilsCrossed className="h-6 w-6 text-primary" aria-hidden="true" /> {t("menu.heading")}
+   466→   466→          </h1>
+   467→   467→          <p className="mt-1 text-sm text-muted-foreground">
+   468→   468→            {canWrite ? t("menu.subEditable") : t("menu.subReadOnly")}
+   469→   469→          </p>
+   470→   470→        </div>
+   471→   471→        <div className="flex gap-2">
+   472→   472→          <RefreshButton onClick={itemsData.refresh} loading={itemsData.refreshing} />
+   473→   473→          {canWrite ? (
+   474→   474→            <Button className="gap-2" onClick={openAddItem}>
+   475→   475→              <Plus className="h-4 w-4" /> {t("menu.addItem")}
+   476→   476→            </Button>
+   477→   477→          ) : null}
+   478→   478→        </div>
+   479→   479→      </div>
+   480→   480→
+   481→   481→      {itemsError ? (
+   482→   482→        <Alert variant="destructive">
+   483→   483→          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+   484→   484→            <span>{itemsError}</span>
+   485→   485→            <Button variant="outline" size="sm" onClick={() => void itemsData.refresh()}>
+   486→   486→              {t("common.tryAgain")}
+   487→   487→            </Button>
+   488→   488→          </AlertDescription>
+   489→   489→        </Alert>
+   490→   490→      ) : null}
+   491→   491→
+   492→   492→      {/* ── Section A: categories ─────────────────────────────────────────── */}
+   493→   493→      <Card className="border-border/80 shadow-sm">
+   494→   494→        <CardContent className="space-y-3 p-4 sm:p-6">
+   495→   495→          <div className="flex flex-wrap items-center justify-between gap-2">
+   496→   496→            <div>
+   497→   497→              <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+   498→   498→                {t("menu.categories")}
+   499→   499→              </h2>
+   500→   500→              <p className="mt-0.5 text-xs text-muted-foreground">{t("menu.categoriesSub")}</p>
+   501→   501→            </div>
+   502→   502→            {canWrite ? (
+   503→   503→              <Button variant="outline" size="sm" className="gap-1.5 rounded-full" onClick={openAddCategory}>
+   504→   504→                <Plus className="h-3.5 w-3.5" /> {t("menu.addCategory")}
+   505→   505→              </Button>
+   506→   506→            ) : null}
+   507→   507→          </div>
+   508→   508→
+   509→   509→          {catError ? (
+   510→   510→            <p className="text-sm text-destructive">{catError}</p>
+   511→   511→          ) : cats.loading ? (
+   512→   512→            <div className="flex flex-wrap gap-2">
+   513→   513→              {Array.from({ length: 5 }).map((_, i) => (
+   514→   514→                <Skeleton key={i} className="h-9 w-32 rounded-full" />
+   515→   515→              ))}
+   516→   516→            </div>
+   517→   517→          ) : categories.length === 0 ? (
+   518→   518→            <p className="text-sm text-muted-foreground">{t("menu.filterAllCategories")}</p>
+   519→   519→          ) : (
+   520→   520→            <ul className="flex flex-wrap gap-2" aria-label={t("menu.categories")}>
+   521→   521→              {categories.map((c, i) => {
+   522→   522→                const label = pick(c, "name");
+   523→   523→                return (
+   524→   524→                  <li
+   525→   525→                    key={c.id}
+   526→   526→                    className="flex items-center gap-0.5 rounded-full border bg-muted/40 py-1 ps-1.5 pe-1.5"
+   527→   527→                  >
+   528→   528→                    {canWrite ? (
+   529→   529→                      <span className="flex flex-col">
+   530→   530→                        <button
+   531→   531→                          type="button"
+   532→   532→                          onClick={() => void moveCategory(i, -1)}
+   533→   533→                          disabled={i === 0}
+   534→   534→                          aria-label={t("menu.moveUp")}
+   535→   535→                          className="text-muted-foreground/70 hover:text-foreground disabled:opacity-30"
+   536→   536→                        >
+   537→   537→                          <ChevronUp className="h-3 w-3" />
+   538→   538→                        </button>
+   539→   539→                        <button
+   540→   540→                          type="button"
+   541→   541→                          onClick={() => void moveCategory(i, 1)}
+   542→   542→                          disabled={i === categories.length - 1}
+   543→   543→                          aria-label={t("menu.moveDown")}
+   544→   544→                          className="text-muted-foreground/70 hover:text-foreground disabled:opacity-30"
+   545→   545→                        >
+   546→   546→                          <ChevronDown className="h-3 w-3" />
+   547→   547→                        </button>
+   548→   548→                      </span>
+   549→   549→                    ) : null}
+   550→   550→                    <span className="px-1.5 text-sm font-medium">{label}</span>
+   551→   551→                    <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] tabular-nums">
+   552→   552→                      {c.itemCount}
+   553→   553→                    </Badge>
+   554→   554→                    {canWrite ? (
+   555→   555→                      <>
+   556→   556→                        <button
+   557→   557→                          type="button"
+   558→   558→                          onClick={() => openEditCategory(c)}
+   559→   559→                          aria-label={`${t("common.edit")} ${label}`}
+   560→   560→                          className="rounded-full p-1 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground"
+   561→   561→                        >
+   562→   562→                          <Pencil className="h-3 w-3" />
+   563→   563→                        </button>
+   564→   564→                        <button
+   565→   565→                          type="button"
+   566→   566→                          onClick={() => setCatDeleting(c)}
+   567→   567→                          aria-label={`${t("common.delete")} ${label}`}
+   568→   568→                          className="rounded-full p-1 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+   569→   569→                        >
+   570→   570→                          <Trash2 className="h-3 w-3" />
+   571→   571→                        </button>
+   572→   572→                      </>
+   573→   573→                    ) : null}
+   574→   574→                  </li>
+   575→   575→                );
+   576→   576→              })}
+   577→   577→            </ul>
+   578→   578→          )}
+   579→   579→        </CardContent>
+   580→   580→      </Card>
+   581→   581→
+   582→   582→      {/* ── Section B: items ──────────────────────────────────────────────── */}
+   583→   583→      <Card className="border-border/80 shadow-sm">
+   584→   584→        <CardContent className="p-0">
+   585→   585→          {/* filter toolbar */}
+   586→   586→          <div className="flex flex-wrap items-center gap-2 border-b p-4">
+   587→   587→            <div className="relative min-w-52 flex-1">
+   588→   588→              <Search
+   589→   589→                className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70"
+   590→   590→                aria-hidden="true"
+   591→   591→              />
+   592→   592→              <Input
+   593→   593→                value={query}
+   594→   594→                onChange={(e) => setQuery(e.target.value)}
+   595→   595→                placeholder={t("menu.searchPlaceholder")}
+   596→   596→                aria-label={t("menu.searchAria")}
+   597→   597→                className="ps-8"
+   598→   598→              />
+   599→   599→            </div>
+   600→   600→            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+   601→   601→              <SelectTrigger className="w-44" aria-label={t("menu.fieldCategory")}>
+   602→   602→                <SelectValue />
+   603→   603→              </SelectTrigger>
+   604→   604→              <SelectContent>
+   605→   605→                <SelectItem value="all">{t("menu.filterAllCategories")}</SelectItem>
+   606→   606→                {categories.map((c) => (
+   607→   607→                  <SelectItem key={c.id} value={c.id}>
+   608→   608→                    {pick(c, "name")}
+   609→   609→                  </SelectItem>
+   610→   610→                ))}
+   611→   611→                <SelectItem value="none">{t("menu.uncategorized")}</SelectItem>
+   612→   612→              </SelectContent>
+   613→   613→            </Select>
+   614→   614→            <span className="ms-auto text-xs text-muted-foreground tabular-nums">
+   615→   615→              {t("menu.itemsCount", { count: visibleItems.length })}
+   616→   616→            </span>
+   617→   617→          </div>
+   618→   618→
+   619→   619→          {itemsData.loading ? (
+   620→   620→            <div className="space-y-3 p-6">
+   621→   621→              {Array.from({ length: 5 }).map((_, i) => (
+   622→   622→                <Skeleton key={i} className="h-12 w-full" />
+   623→   623→              ))}
+   624→   624→            </div>
+   625→   625→          ) : items.length === 0 ? (
+   626→   626→            <div className="flex flex-col items-center gap-3 py-16 text-center">
+   627→   627→              <UtensilsCrossed className="h-10 w-10 text-muted-foreground/50" aria-hidden="true" />
+   628→   628→              <p className="text-sm text-muted-foreground">{t("menu.empty")}</p>
+   629→   629→              {canWrite ? (
+   630→   630→                <Button variant="outline" size="sm" className="gap-1.5" onClick={openAddItem}>
+   631→   631→                  <Plus className="h-3.5 w-3.5" /> {t("menu.addItem")}
+   632→   632→                </Button>
+   633→   633→              ) : null}
+   634→   634→            </div>
+   635→   635→          ) : visibleItems.length === 0 ? (
+   636→   636→            <div className="flex flex-col items-center gap-3 py-16 text-center">
+   637→   637→              <Search className="h-10 w-10 text-muted-foreground/50" aria-hidden="true" />
+   638→   638→              <p className="text-sm text-muted-foreground">
+   639→   639→                {t("menu.noItemsMatch", { query: query.trim() })}
+   640→   640→              </p>
+   641→   641→            </div>
+   642→   642→          ) : (
+   643→   643→            <div className="custom-scrollbar max-h-[65vh] overflow-auto">
+   644→   644→              <table className="w-full min-w-160 text-sm">
+   645→   645→                <thead className="sticky top-0 z-10 bg-card">
+   646→   646→                  <tr className="border-b text-start text-xs uppercase tracking-wide text-muted-foreground">
+   647→   647→                    <th className="px-4 py-3.5 text-start font-medium sm:ps-6">{t("menu.colItem")}</th>
+   648→   648→                    <th className="px-4 py-3.5 text-start font-medium">{t("menu.fieldCategory")}</th>
+   649→   649→                    <th className="px-4 py-3.5 text-end font-medium">{t("menu.colPrice")}</th>
+   650→   650→                    <th className="px-4 py-3.5 text-center font-medium">{t("menu.colAvailable")}</th>
+   651→   651→                    <th className="px-4 py-3.5 text-center font-medium">{t("menu.colStock")}</th>
+   652→   652→                    {canWrite || canDelete ? (
+   653→   653→                      <th className="px-4 py-3.5 text-end font-medium sm:pe-6">{t("common.actions")}</th>
+   654→   654→                    ) : null}
+   655→   655→                  </tr>
+   656→   656→                </thead>
+   657→   657→                <tbody>
+   658→   658→                  {visibleItems.map((item) => {
+   659→   659→                    const localized = pick(item, "name");
+   660→   660→                    const category = item.categoryId ? categoryById.get(item.categoryId) : undefined;
+   661→   661→                    const lowStock = item.trackStock && item.stockCount <= item.lowStockAt;
+   662→   662→                    const soldOut = item.trackStock && item.stockCount <= 0;
+   663→   663→                    const draft = priceDrafts[item.id];
+   664→   664→                    return (
+   665→   665→                      <tr key={item.id} className="border-b transition-colors last:border-0 hover:bg-muted/40">
+   666→   666→                        <td className="px-4 py-3 sm:ps-6">
+   667→   667→                          <div className="flex items-center gap-3">
+   668→   668→                            <ItemThumb item={item} />
+   669→   669→                            <div className="min-w-0">
+   670→   670→                              <p
+   671→   671→                                className={cn(
+   672→   672→                                  "truncate font-medium",
+   673→   673→                                  !item.available && "text-muted-foreground line-through"
+   674→   674→                                )}
+   675→   675→                              >
+   676→   676→                                {localized}
+   677→   677→                              </p>
+   678→   678→                              {localized !== item.name ? (
+   679→   679→                                <p className="truncate text-xs text-muted-foreground" dir="ltr">
+   680→   680→                                  {item.name}
+   681→   681→                                </p>
+   682→   682→                              ) : null}
+   683→   683→                            </div>
+   684→   684→                          </div>
+   685→   685→                        </td>
+   686→   686→                        <td className="px-4 py-3">
+   687→   687→                          <Badge variant="secondary" className="max-w-40 truncate">
+   688→   688→                            {category ? pick(category, "name") : (item.categoryName ?? t("menu.uncategorized"))}
+   689→   689→                          </Badge>
+   690→   690→                        </td>
+   691→   691→                        <td className="px-4 py-3 text-end">
+   692→   692→                          {canWrite ? (
+   693→   693→                            <Input
+   694→   694→                              type="number"
+   695→   695→                              step="0.01"
+   696→   696→                              min="0.01"
+   697→   697→                              inputMode="decimal"
+   698→   698→                              dir="ltr"
+   699→   699→                              value={draft ?? String(item.price)}
+   700→   700→                              disabled={savingPriceId === item.id}
+   701→   701→                              onChange={(e) =>
+   702→   702→                                setPriceDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+   703→   703→                              }
+   704→   704→                              onBlur={(e) => void commitPrice(item, e.target.value)}
+   705→   705→                              onKeyDown={(e) => {
+   706→   706→                                if (e.key === "Enter") {
+   707→   707→                                  e.preventDefault();
+   708→   708→                                  (e.target as HTMLInputElement).blur();
+   709→   709→                                }
+   710→   710→                              }}
+   711→   711→                              aria-label={`${t("menu.colPrice")} — ${localized}`}
+   712→   712→                              className="h-8 w-24 text-end tabular-nums"
+   713→   713→                            />
+   714→   714→                          ) : (
+   715→   715→                            <span className="font-medium tabular-nums" dir="ltr">
+   716→   716→                              {item.price.toFixed(2)}
+   717→   717→                            </span>
+   718→   718→                          )}
+   719→   719→                        </td>
+   720→   720→                        <td className="px-4 py-3 text-center">
+   721→   721→                          {canWrite ? (
+   722→   722→                            <Switch
+   723→   723→                              checked={item.available}
+   724→   724→                              onCheckedChange={(v) => void toggleAvailable(item, v)}
+   725→   725→                              aria-label={t("menu.toggleAria", { name: localized })}
+   726→   726→                            />
+   727→   727→                          ) : (
+   728→   728→                            <Badge
+   729→   729→                              variant="secondary"
+   730→   730→                              className={cn(!item.available && "text-muted-foreground line-through")}
+   731→   731→                            >
+   732→   732→                              {item.available ? t("menu.fieldAvailable") : t("common.hidden")}
+   733→   733→                            </Badge>
+   734→   734→                          )}
+   735→   735→                        </td>
+   736→   736→                        <td className="px-4 py-3 text-center">
+   737→   737→                          {item.trackStock ? (
+   738→   738→                            <Badge
+   739→   739→                              variant="outline"
+   740→   740→                              className={cn(
+   741→   741→                                "font-medium tabular-nums",
+   742→   742→                                soldOut
+   743→   743→                                  ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400"
+   744→   744→                                  : lowStock
+   745→   745→                                    ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+   746→   746→                                    : "border-border bg-muted text-muted-foreground"
+   747→   747→                              )}
+   748→   748→                            >
+   749→   749→                              {soldOut
+   750→   750→                                ? t("menu.soldOut")
+   751→   751→                                : lowStock
+   752→   752→                                  ? `${t("menu.stockLeft", { count: item.stockCount })} · ${t("menu.lowStock")}`
+   753→   753→                                  : t("menu.stockLeft", { count: item.stockCount })}
+   754→   754→                            </Badge>
+
+[showing lines 55-754 of 1157; use offset=755 with limit to continue reading]

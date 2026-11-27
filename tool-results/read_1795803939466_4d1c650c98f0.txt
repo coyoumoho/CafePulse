@@ -1,0 +1,1299 @@
+     1→// CafePulse Phase 5 — Waste Tracking engine (SERVER-SIDE ONLY).
+     2→//
+     3→// Three cooperating engines, all tenant-scoped:
+     4→//
+     5→//   1. INTAKE + RECIPE-STANDARD ANALYSIS — a discard event arrives from a
+     6→//      kitchen scale (weight in grams), the POS (wrong order / return) or a
+     7→//      manual entry. The analyzer expands the discarded amount against the
+     8→//      item's recipe standard: the weight is divided by the recipe-derived
+     9→//      serving weight to get servings, then every recipe line is scaled into
+    10→//      an exact per-ingredient loss quantity and cost. Ingredient stock is
+    11→//      deducted and a WASTE stock movement is written.
+    12→//
+    13→//   2. PREP ADJUSTMENT ENGINE — compares over-prep waste (OVER_PREP + EXPIRED)
+    14→//      against sold demand over a 14-day window and recommends a tuned daily
+    15→//      prep level per item, with a persisted confidence score and estimated
+    16→//      daily saving (the Phase 4 forecast's suggestedPrep, when present, is
+    17→//      used as the "current" baseline so both smart modules stay in sync).
+    18→//
+    19→//   3. SURPLUS REPURPOSING ENGINE — detects ingredients whose stock outlives
+    20→//      their consumption rate (days-of-stock above threshold), picks the
+    21→//      recipe that consumes the surplus fastest and proposes a limited-time
+    22→//      "rescue special" priced to convert would-be waste into margin. Names
+    23→//      and descriptions are LLM-generated in ar/en/fr with deterministic
+    24→//      fallbacks; publishing copies the base recipe so orders keep deducting
+    25→//      the surplus ingredient.
+    26→
+    27→import ZAI from "z-ai-web-dev-sdk";
+    28→import { db } from "@/lib/db";
+    29→import { round2 } from "@/lib/dto";
+    30→import { parseOrderItems } from "@/lib/dto";
+    31→import { getLatestForecastRun } from "@/lib/forecast";
+    32→import type { OrderItemSnapshot } from "@/lib/types";
+    33→import {
+    34→  OVER_PREP_WASTE_REASONS,
+    35→  WASTE_REASONS,
+    36→  WASTE_SHIFTS,
+    37→  WASTE_SOURCES,
+    38→  type IngredientLossLine,
+    39→  type LogWasteResponse,
+    40→  type PrepAdjustmentDTO,
+    41→  type SpecialCompositionLine,
+    42→  type SpecialSuggestionDTO,
+    43→  type WasteAnalysis,
+    44→  type WasteAnalytics,
+    45→  type WasteContextResponse,
+    46→  type WasteDayPoint,
+    47→  type WasteIngredientRow,
+    48→  type WasteItemRow,
+    49→  type WasteKpis,
+    50→  type WasteLogDTO,
+    51→  type WasteReason,
+    52→  type WasteReasonSlice,
+    53→  type WasteShift,
+    54→  type WasteShiftSlice,
+    55→  type WasteSource,
+    56→} from "@/lib/types";
+    57→
+    58→/* ------------------------------ tuning constants ------------------------------ */
+    59→
+    60→export const PREP_WINDOW_DAYS = 14;
+    61→export const SURPLUS_WINDOW_DAYS = 14;
+    62→export const SURPLUS_DAYS_THRESHOLD = 7; // stock covering more days than this = surplus
+    63→export const MIN_SURPLUS_VALUE = 2; // currency — below this a rescue isn't worth it
+    64→export const MAX_PREP_SUGGESTIONS = 12;
+    65→export const MAX_SPECIAL_SUGGESTIONS = 4;
+    66→export const MAX_ANALYTICS_DAYS = 90;
+    67→
+    68→/* ------------------------------ shared helpers ------------------------------ */
+    69→
+    70→function dayKey(d: Date): string {
+    71→  return d.toISOString().slice(0, 10);
+    72→}
+    73→
+    74→function daysAgoDate(n: number): Date {
+    75→  const d = new Date();
+    76→  d.setUTCHours(0, 0, 0, 0);
+    77→  d.setUTCDate(d.getUTCDate() - n);
+    78→  return d;
+    79→}
+    80→
+    81→export function isWasteReason(v: string): v is WasteReason {
+    82→  return (WASTE_REASONS as readonly string[]).includes(v);
+    83→}
+    84→
+    85→export function isWasteShift(v: string): v is WasteShift {
+    86→  return (WASTE_SHIFTS as readonly string[]).includes(v);
+    87→}
+    88→
+    89→export function isWasteSource(v: string): v is WasteSource {
+    90→  return (WASTE_SOURCES as readonly string[]).includes(v);
+    91→}
+    92→
+    93→/** Derives the shift from the current UTC hour when the client omits it. */
+    94→export function autoShift(now = new Date()): WasteShift {
+    95→  const h = now.getUTCHours();
+    96→  if (h < 11) return "MORNING";
+    97→  if (h < 17) return "AFTERNOON";
+    98→  return "EVENING";
+    99→}
+   100→
+   101→/* ------------------------------ recipe index ------------------------------ */
+   102→
+   103→export interface RecipeLineInfo {
+   104→  ingredientId: string;
+   105→  name: string;
+   106→  nameAr: string | null;
+   107→  nameFr: string | null;
+   108→  unit: string;
+   109→  unitCost: number;
+   110→  qty: number; // per serving
+   111→}
+   112→
+   113→export interface RecipeItemInfo {
+   114→  menuItemId: string;
+   115→  name: string;
+   116→  nameAr: string | null;
+   117→  nameFr: string | null;
+   118→  price: number;
+   119→  imageUrl: string | null;
+   120→  available: boolean;
+   121→  unitCost: number | null;
+   122→  categoryName: string | null;
+   123→  lines: RecipeLineInfo[];
+   124→  /** Recipe-standard serving weight: Σ of g + ml quantities (1 ml ≈ 1 g). */
+   125→  servingWeightGrams: number | null;
+   126→  costPerServing: number;
+   127→}
+   128→
+   129→/** Loads the tenant's menu items with recipe lines, serving weights and costs. */
+   130→export async function loadRecipeIndex(tenantId: string): Promise<RecipeItemInfo[]> {
+   131→  const [menuItems, recipeItems] = await Promise.all([
+   132→    db.menuItem.findMany({ where: { tenantId }, include: { category: true } }),
+   133→    db.recipeItem.findMany({
+   134→      where: { menuItem: { tenantId } },
+   135→      include: { ingredient: true },
+   136→    }),
+   137→  ]);
+   138→
+   139→  const linesByItem = new Map<string, typeof recipeItems>();
+   140→  for (const line of recipeItems) {
+   141→    const bucket = linesByItem.get(line.menuItemId);
+   142→    if (bucket) bucket.push(line);
+   143→    else linesByItem.set(line.menuItemId, [line]);
+   144→  }
+   145→
+   146→  return menuItems.map((item) => {
+   147→    const rawLines = linesByItem.get(item.id) ?? [];
+   148→    const lines: RecipeLineInfo[] = rawLines.map((l) => ({
+   149→      ingredientId: l.ingredientId,
+   150→      name: l.ingredient.name,
+   151→      nameAr: l.ingredient.nameAr,
+   152→      nameFr: l.ingredient.nameFr,
+   153→      unit: l.ingredient.unit,
+   154→      unitCost: l.ingredient.unitCost,
+   155→      qty: l.qty,
+   156→    }));
+   157→    const weighable = lines
+   158→      .filter((l) => l.unit === "g" || l.unit === "ml")
+   159→      .reduce((sum, l) => sum + l.qty, 0);
+   160→    const recipeCost = lines.reduce((sum, l) => sum + l.qty * l.unitCost, 0);
+   161→    return {
+   162→      menuItemId: item.id,
+   163→      name: item.name,
+   164→      nameAr: item.nameAr,
+   165→      nameFr: item.nameFr,
+   166→      price: item.price,
+   167→      imageUrl: item.imageUrl,
+   168→      available: item.available,
+   169→      unitCost: item.unitCost,
+   170→      categoryName: item.category?.name ?? null,
+   171→      lines,
+   172→      servingWeightGrams: weighable > 0 ? round2(weighable) : null,
+   173→      costPerServing: lines.length ? round2(recipeCost) : (item.unitCost ?? 0),
+   174→    };
+   175→  });
+   176→}
+   177→
+   178→/* ------------------------------ intake: waste context ------------------------------ */
+   179→
+   180→/** Everything the logging form needs: weighable menu items + raw ingredients. */
+   181→export async function buildWasteContext(tenantId: string): Promise<WasteContextResponse> {
+   182→  const [items, ingredients] = await Promise.all([
+   183→    loadRecipeIndex(tenantId),
+   184→    db.ingredient.findMany({ where: { tenantId }, orderBy: { name: "asc" } }),
+   185→  ]);
+   186→
+   187→  return {
+   188→    items: items.map((i) => ({
+   189→      id: i.menuItemId,
+   190→      name: i.name,
+   191→      nameAr: i.nameAr,
+   192→      nameFr: i.nameFr,
+   193→      categoryName: i.categoryName,
+   194→      price: i.price,
+   195→      costPerServing: i.costPerServing,
+   196→      servingWeightGrams: i.servingWeightGrams,
+   197→      recipeLineCount: i.lines.length,
+   198→      imageUrl: i.imageUrl,
+   199→      available: i.available,
+   200→    })),
+   201→    ingredients: ingredients.map((g) => ({
+   202→      id: g.id,
+   203→      name: g.name,
+   204→      nameAr: g.nameAr,
+   205→      nameFr: g.nameFr,
+   206→      unit: g.unit,
+   207→      unitCost: g.unitCost,
+   208→      stockQty: g.stockQty,
+   209→    })),
+   210→  };
+   211→}
+   212→
+   213→/* ------------------------------ recipe-standard analysis ------------------------------ */
+   214→
+   215→/**
+   216→ * Expands a discarded menu-item amount against its recipe standard.
+   217→ * Exactly one of `weightGrams` (scale reading) / `servings` must drive the
+   218→ * computation; weight mode requires a weighable recipe (g + ml lines).
+   219→ */
+   220→export function analyzeMenuWaste(
+   221→  item: RecipeItemInfo,
+   222→  input: { weightGrams?: number; servings?: number }
+   223→): WasteAnalysis {
+   224→  const weight = input.weightGrams && input.weightGrams > 0 ? input.weightGrams : null;
+   225→  let servings = input.servings && input.servings > 0 ? input.servings : null;
+   226→  let method: "WEIGHT" | "SERVINGS" = "SERVINGS";
+   227→
+   228→  if (weight != null) {
+   229→    if (!item.servingWeightGrams || item.servingWeightGrams <= 0) {
+   230→      // Caller must guard; defensive fallback keeps the function total.
+   231→      servings = servings ?? 1;
+   232→    } else {
+   233→      servings = weight / item.servingWeightGrams;
+   234→      method = "WEIGHT";
+   235→    }
+   236→  }
+   237→  if (servings == null) servings = 1;
+   238→
+   239→  const lines: IngredientLossLine[] = item.lines.map((l) => {
+   240→    const qty = l.qty * servings!;
+   241→    return {
+   242→      ingredientId: l.ingredientId,
+   243→      name: l.name,
+   244→      nameAr: l.nameAr,
+   245→      nameFr: l.nameFr,
+   246→      unit: l.unit,
+   247→      qty: round2(qty),
+   248→      unitCost: l.unitCost,
+   249→      cost: round2(qty * l.unitCost),
+   250→      recipeQty: l.qty,
+   251→    };
+   252→  });
+   253→
+   254→  const recipeCost = lines.reduce((sum, l) => sum + l.cost, 0);
+   255→  const fallbackCost = item.unitCost != null ? item.unitCost * servings : 0;
+   256→  const estimatedCost = lines.length ? round2(recipeCost) : round2(fallbackCost);
+   257→
+   258→  return {
+   259→    kind: "MENU_ITEM",
+   260→    servings: round2(servings),
+   261→    servingWeightGrams: item.servingWeightGrams,
+   262→    measuredWeightGrams: weight,
+   263→    method,
+   264→    lines,
+   265→    estimatedCost,
+   266→    costConfigured: lines.length > 0 || item.unitCost != null,
+   267→  };
+   268→}
+   269→
+   270→/** Raw-ingredient discard (expired milk, spoiled fruit…): qty is in the ingredient's unit. */
+   271→export function analyzeIngredientWaste(
+   272→  ingredient: {
+   273→    id: string;
+   274→    name: string;
+   275→    nameAr: string | null;
+   276→    nameFr: string | null;
+   277→    unit: string;
+   278→    unitCost: number;
+   279→  },
+   280→  qty: number
+   281→): WasteAnalysis {
+   282→  const line: IngredientLossLine = {
+   283→    ingredientId: ingredient.id,
+   284→    name: ingredient.name,
+   285→    nameAr: ingredient.nameAr,
+   286→    nameFr: ingredient.nameFr,
+   287→    unit: ingredient.unit,
+   288→    qty: round2(qty),
+   289→    unitCost: ingredient.unitCost,
+   290→    cost: round2(qty * ingredient.unitCost),
+   291→    recipeQty: qty,
+   292→  };
+   293→  return {
+   294→    kind: "INGREDIENT",
+   295→    servings: round2(qty),
+   296→    servingWeightGrams: null,
+   297→    measuredWeightGrams: ingredient.unit === "g" || ingredient.unit === "ml" ? round2(qty) : null,
+   298→    method: "SERVINGS",
+   299→    lines: [line],
+   300→    estimatedCost: line.cost,
+   301→    costConfigured: true,
+   302→  };
+   303→}
+   304→
+   305→/* ------------------------------ waste event logging ------------------------------ */
+   306→
+   307→export interface LogWasteInput {
+   308→  kind: "MENU_ITEM" | "INGREDIENT";
+   309→  menuItemId?: string;
+   310→  ingredientId?: string;
+   311→  weightGrams?: number;
+   312→  servings?: number;
+   313→  source: WasteSource;
+   314→  reason: WasteReason;
+   315→  shift?: WasteShift;
+   316→  note?: string | null;
+   317→}
+   318→
+   319→interface IngredientRowLike {
+   320→  id: string;
+   321→  name: string;
+   322→  nameAr: string | null;
+   323→  nameFr: string | null;
+   324→  unit: string;
+   325→  unitCost: number;
+   326→}
+   327→
+   328→function toWasteLogDTO(row: {
+   329→  id: string;
+   330→  kind: string;
+   331→  menuItemId: string | null;
+   332→  itemName: string;
+   333→  ingredientId: string | null;
+   334→  ingredientName: string | null;
+   335→  source: string;
+   336→  reason: string;
+   337→  shift: string;
+   338→  weightGrams: number | null;
+   339→  servings: number;
+   340→  method: string;
+   341→  estimatedCost: number;
+   342→  note: string | null;
+   343→  actorName: string;
+   344→  createdAt: Date;
+   345→  ingredientLossJson: string;
+   346→}): WasteLogDTO {
+   347→  let lossLines: IngredientLossLine[] = [];
+   348→  try {
+   349→    const parsed = JSON.parse(row.ingredientLossJson) as unknown;
+   350→    if (Array.isArray(parsed)) lossLines = parsed as IngredientLossLine[];
+   351→  } catch {
+   352→    lossLines = [];
+   353→  }
+   354→  return {
+   355→    id: row.id,
+   356→    kind: row.kind === "INGREDIENT" ? "INGREDIENT" : "MENU_ITEM",
+   357→    menuItemId: row.menuItemId,
+   358→    itemName: row.itemName,
+   359→    ingredientId: row.ingredientId,
+   360→    ingredientName: row.ingredientName,
+   361→    source: row.source as WasteLogDTO["source"],
+   362→    reason: row.reason as WasteLogDTO["reason"],
+   363→    shift: row.shift as WasteLogDTO["shift"],
+   364→    weightGrams: row.weightGrams,
+   365→    servings: row.servings,
+   366→    method: row.method === "WEIGHT" ? "WEIGHT" : "SERVINGS",
+   367→    estimatedCost: row.estimatedCost,
+   368→    note: row.note,
+   369→    actorName: row.actorName,
+   370→    createdAt: row.createdAt.toISOString(),
+   371→    lossLines,
+   372→  };
+   373→}
+   374→
+   375→/**
+   376→ * Full intake pipeline: analyze against the recipe standard, persist the log,
+   377→ * deduct ingredient stock and write WASTE stock movements. Returns the DTO,
+   378→ * the analysis and the stock impact for instant UI feedback.
+   379→ */
+   380→export async function logWasteEvent(
+   381→  tenantId: string,
+   382→  actorName: string,
+   383→  input: LogWasteInput
+   384→): Promise<LogWasteResponse | { error: string }> {
+   385→  const shift = input.shift ?? autoShift();
+   386→  const note = input.note?.trim() ? input.note.trim().slice(0, 280) : null;
+   387→
+   388→  if (input.kind === "MENU_ITEM") {
+   389→    if (!input.menuItemId) return { error: "menuItemId is required for menu-item waste." };
+   390→    const index = await loadRecipeIndex(tenantId);
+   391→    const item = index.find((i) => i.menuItemId === input.menuItemId);
+   392→    if (!item) return { error: "Menu item not found in this café." };
+   393→
+   394→    const wantsWeight = input.weightGrams != null && input.weightGrams > 0;
+   395→    if (wantsWeight && !item.servingWeightGrams) {
+   396→      return {
+   397→        error: `“${item.name}” has no weighable recipe standard (g/ml lines). Log it by servings instead.`,
+   398→      };
+   399→    }
+   400→    if (!wantsWeight && !(input.servings && input.servings > 0)) {
+   401→      return { error: "Provide a scale weight or a number of servings." };
+   402→    }
+   403→
+   404→    const analysis = analyzeMenuWaste(item, {
+   405→      weightGrams: wantsWeight ? input.weightGrams : undefined,
+   406→      servings: wantsWeight ? undefined : input.servings,
+   407→    });
+   408→
+   409→    const created = await db.wasteLog.create({
+   410→      data: {
+   411→        tenantId,
+   412→        kind: "MENU_ITEM",
+   413→        menuItemId: item.menuItemId,
+   414→        itemName: item.name,
+   415→        source: input.source,
+   416→        reason: input.reason,
+   417→        shift,
+   418→        weightGrams: wantsWeight ? round2(input.weightGrams!) : null,
+   419→        servings: analysis.servings,
+   420→        method: analysis.method,
+   421→        ingredientLossJson: JSON.stringify(analysis.lines),
+   422→        estimatedCost: analysis.estimatedCost,
+   423→        note,
+   424→        actorName,
+   425→      },
+   426→    });
+   427→
+   428→    // Deduct ingredient stock + WASTE movements (recipe-driven).
+   429→    const stockImpact: { ingredientId: string; name: string; delta: number }[] = [];
+   430→    for (const line of analysis.lines) {
+   431→      const delta = -line.qty;
+   432→      if (delta === 0) continue;
+   433→      await db.ingredient.update({
+   434→        where: { id: line.ingredientId },
+   435→        data: { stockQty: { decrement: line.qty } },
+   436→      });
+   437→      await db.stockMovement.create({
+   438→        data: {
+   439→          tenantId,
+   440→          ingredientId: line.ingredientId,
+   441→          delta: round2(delta),
+   442→          reason: "WASTE",
+   443→          note: `Waste: ${item.name} ×${analysis.servings} (${input.reason})`,
+   444→          actorName,
+   445→        },
+   446→      });
+   447→      stockImpact.push({ ingredientId: line.ingredientId, name: line.name, delta: round2(delta) });
+   448→    }
+   449→
+   450→    return {
+   451→      log: toWasteLogDTO(created),
+   452→      analysis,
+   453→      stockImpact,
+   454→    };
+   455→  }
+   456→
+   457→  // Raw ingredient waste
+   458→  if (!input.ingredientId) return { error: "ingredientId is required for ingredient waste." };
+   459→  const ingredient = await db.ingredient.findFirst({
+   460→    where: { id: input.ingredientId, tenantId },
+   461→  });
+   462→  if (!ingredient) return { error: "Ingredient not found in this café." };
+   463→
+   464→  const weighable = ingredient.unit === "g" || ingredient.unit === "ml";
+   465→  const byWeight = weighable && input.weightGrams != null && input.weightGrams > 0;
+   466→  const qty = byWeight
+   467→    ? input.weightGrams!
+   468→    : input.servings != null && input.servings > 0
+   469→      ? input.servings
+   470→      : null;
+   471→  if (qty == null) {
+   472→    return {
+   473→      error: weighable
+   474→        ? "Provide the discarded weight (g/ml) or quantity."
+   475→        : `Provide the discarded quantity (${ingredient.unit}).`,
+   476→    };
+   477→  }
+   478→
+   479→  const analysis = analyzeIngredientWaste(ingredient, qty);
+   480→  const created = await db.wasteLog.create({
+   481→    data: {
+   482→      tenantId,
+   483→      kind: "INGREDIENT",
+   484→      itemName: ingredient.name,
+   485→      ingredientId: ingredient.id,
+   486→      ingredientName: ingredient.name,
+   487→      source: input.source,
+   488→      reason: input.reason,
+   489→      shift,
+   490→      weightGrams: byWeight ? round2(qty) : null,
+   491→      servings: round2(qty),
+   492→      method: byWeight ? "WEIGHT" : "SERVINGS",
+   493→      ingredientLossJson: JSON.stringify(analysis.lines),
+   494→      estimatedCost: analysis.estimatedCost,
+   495→      note,
+   496→      actorName,
+   497→    },
+   498→  });
+   499→
+   500→  await db.ingredient.update({
+   501→    where: { id: ingredient.id },
+   502→    data: { stockQty: { decrement: qty } },
+   503→  });
+   504→  await db.stockMovement.create({
+   505→    data: {
+   506→      tenantId,
+   507→      ingredientId: ingredient.id,
+   508→      delta: round2(-qty),
+   509→      reason: "WASTE",
+   510→      note: `Waste: ${ingredient.name} (${input.reason})`,
+   511→      actorName,
+   512→    },
+   513→  });
+   514→
+   515→  return {
+   516→    log: toWasteLogDTO(created),
+   517→    analysis,
+   518→    stockImpact: [{ ingredientId: ingredient.id, name: ingredient.name, delta: round2(-qty) }],
+   519→  };
+   520→}
+   521→
+   522→/* ------------------------------ analytics ------------------------------ */
+   523→
+   524→/** Aggregated waste analytics for the last `days` days (tenant-scoped). */
+   525→export async function getWasteAnalytics(tenantId: string, days: number): Promise<WasteAnalytics> {
+   526→  const windowDays = Math.max(1, Math.min(days, MAX_ANALYTICS_DAYS));
+   527→  const from = daysAgoDate(windowDays - 1);
+   528→  const to = new Date();
+   529→
+   530→  const [tenant, logs] = await Promise.all([
+   531→    db.tenant.findUnique({ where: { id: tenantId } }),
+   532→    db.wasteLog.findMany({
+   533→      where: { tenantId, createdAt: { gte: from, lte: to } },
+   534→      orderBy: { createdAt: "desc" },
+   535→    }),
+   536→  ]);
+   537→
+   538→  const todayKey = dayKey(new Date());
+   539→  let totalCost = 0;
+   540→  let totalServings = 0;
+   541→  let todayCost = 0;
+   542→  let recoverableCost = 0;
+   543→
+   544→  const seriesMap = new Map<string, { cost: number; servings: number }>();
+   545→  const reasonMap = new Map<string, { cost: number; servings: number; count: number }>();
+   546→  const shiftMap = new Map<string, { cost: number; count: number }>();
+   547→  const itemMap = new Map<string, WasteItemRow>();
+   548→  const ingredientMap = new Map<string, WasteIngredientRow>();
+   549→
+   550→  // Pre-fill the day series so short windows still render a continuous axis.
+   551→  const dayKeys: string[] = [];
+   552→  for (let i = windowDays - 1; i >= 0; i--) {
+   553→    const key = dayKey(daysAgoDate(i));
+   554→    dayKeys.push(key);
+   555→    seriesMap.set(key, { cost: 0, servings: 0 });
+   556→  }
+   557→
+   558→  for (const log of logs) {
+   559→    totalCost += log.estimatedCost;
+   560→    totalServings += log.servings;
+   561→    if (dayKey(log.createdAt) === todayKey) todayCost += log.estimatedCost;
+   562→    if ((OVER_PREP_WASTE_REASONS as readonly string[]).includes(log.reason)) {
+   563→      recoverableCost += log.estimatedCost;
+   564→    }
+   565→
+   566→    const key = dayKey(log.createdAt);
+   567→    const day = seriesMap.get(key);
+   568→    if (day) {
+   569→      day.cost = round2(day.cost + log.estimatedCost);
+   570→      day.servings = round2(day.servings + log.servings);
+   571→    }
+   572→
+   573→    const reason = reasonMap.get(log.reason) ?? { cost: 0, servings: 0, count: 0 };
+   574→    reason.cost = round2(reason.cost + log.estimatedCost);
+   575→    reason.servings = round2(reason.servings + log.servings);
+   576→    reason.count += 1;
+   577→    reasonMap.set(log.reason, reason);
+   578→
+   579→    const shift = shiftMap.get(log.shift) ?? { cost: 0, count: 0 };
+   580→    shift.cost = round2(shift.cost + log.estimatedCost);
+   581→    shift.count += 1;
+   582→    shiftMap.set(log.shift, shift);
+   583→
+   584→    if (log.kind === "MENU_ITEM") {
+   585→      const item = itemMap.get(log.itemName) ?? {
+   586→        menuItemId: log.menuItemId,
+   587→        name: log.itemName,
+   588→        cost: 0,
+   589→        servings: 0,
+   590→        count: 0,
+   591→      };
+   592→      item.cost = round2(item.cost + log.estimatedCost);
+   593→      item.servings = round2(item.servings + log.servings);
+   594→      item.count += 1;
+   595→      itemMap.set(log.itemName, item);
+   596→    }
+   597→
+   598→    // Ingredient-level loss from the persisted analysis snapshot.
+   599→    try {
+   600→      const parsed = JSON.parse(log.ingredientLossJson) as IngredientLossLine[];
+   601→      if (Array.isArray(parsed)) {
+   602→        for (const line of parsed) {
+   603→          const row =
+   604→            ingredientMap.get(line.ingredientId) ??
+   605→            ({
+   606→              ingredientId: line.ingredientId,
+   607→              name: line.name,
+   608→              nameAr: line.nameAr,
+   609→              nameFr: line.nameFr,
+   610→              unit: line.unit,
+   611→              qty: 0,
+   612→              cost: 0,
+   613→            } satisfies WasteIngredientRow);
+   614→          row.qty = round2(row.qty + line.qty);
+   615→          row.cost = round2(row.cost + line.cost);
+   616→          ingredientMap.set(line.ingredientId, row);
+   617→        }
+   618→      }
+   619→    } catch {
+   620→      // corrupt snapshot — skip the loss breakdown for this log
+   621→    }
+   622→  }
+   623→
+   624→  const byItem = [...itemMap.values()].sort((a, b) => b.cost - a.cost).slice(0, 8);
+   625→  const worst = byItem[0] ?? null;
+   626→
+   627→  const kpis: WasteKpis = {
+   628→    totalCost: round2(totalCost),
+   629→    totalServings: round2(totalServings),
+   630→    logCount: logs.length,
+   631→    todayCost: round2(todayCost),
+   632→    recoverableCost: round2(recoverableCost),
+   633→    costPerDay: round2(totalCost / windowDays),
+   634→    worstItemName: worst?.name ?? null,
+   635→    worstItemCost: worst?.cost ?? 0,
+   636→  };
+   637→
+   638→  const series: WasteDayPoint[] = dayKeys.map((key) => ({
+   639→    date: key,
+   640→    label: key.slice(5), // MM-DD
+   641→    cost: seriesMap.get(key)?.cost ?? 0,
+   642→    servings: seriesMap.get(key)?.servings ?? 0,
+   643→  }));
+   644→
+   645→  const byReason: WasteReasonSlice[] = [...reasonMap.entries()]
+   646→    .map(([reason, v]) => ({ reason: reason as WasteReason, ...v }))
+   647→    .sort((a, b) => b.cost - a.cost);
+   648→
+   649→  const byShift: WasteShiftSlice[] = WASTE_SHIFTS.map((shift) => ({
+   650→    shift,
+   651→    cost: shiftMap.get(shift)?.cost ?? 0,
+   652→    count: shiftMap.get(shift)?.count ?? 0,
+   653→  }));
+   654→
+   655→  const byIngredient = [...ingredientMap.values()].sort((a, b) => b.cost - a.cost).slice(0, 8);
+   656→
+   657→  return {
+   658→    range: { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10), days: windowDays },
+   659→    currency: tenant?.currency ?? "USD",
+   660→    kpis,
+   661→    series,
+   662→    byReason,
+   663→    byShift,
+   664→    byItem,
+   665→    byIngredient,
+   666→    recentLogs: logs.slice(0, 12).map(toWasteLogDTO),
+   667→  };
+   668→}
+   669→
+   670→/* ------------------------------ prep adjustment engine ------------------------------ */
+   671→
+   672→function toPrepDTO(row: {
+   673→  id: string;
+   674→  menuItemId: string;
+   675→  itemName: string;
+   676→  nameAr: string | null;
+   677→  nameFr: string | null;
+   678→  currentPrep: number;
+   679→  suggestedPrep: number;
+   680→  demandAvg: number;
+   681→  soldQty: number;
+   682→  wasteQty: number;
+   683→  overPrepWasteQty: number;
+   684→  windowDays: number;
+   685→  dailySaving: number;
+   686→  confidence: number;
+   687→  status: string;
+   688→  createdAt: Date;
+   689→}): PrepAdjustmentDTO {
+   690→  return {
+   691→    id: row.id,
+   692→    menuItemId: row.menuItemId,
+   693→    itemName: row.itemName,
+   694→    nameAr: row.nameAr,
+   695→    nameFr: row.nameFr,
+   696→    currentPrep: row.currentPrep,
+   697→    suggestedPrep: row.suggestedPrep,
+   698→    delta: row.suggestedPrep - row.currentPrep,
+   699→    demandAvg: row.demandAvg,
+   700→    soldQty: row.soldQty,
+   701→    wasteQty: row.wasteQty,
+   702→    overPrepWasteQty: row.overPrepWasteQty,
+   703→    windowDays: row.windowDays,
+   704→    dailySaving: row.dailySaving,
+   705→    confidence: row.confidence,
+   706→    status: row.status as PrepAdjustmentDTO["status"],
+   707→    createdAt: row.createdAt.toISOString(),
+   708→  };
+   709→}
+   710→
+   711→interface PrepItemStats {
+   712→  soldQty: number;
+   713→  saleDays: Set<string>;
+   714→}
+   715→
+   716→/**
+   717→ * Runs the prep-adjustment analysis over the last PREP_WINDOW_DAYS days:
+   718→ * items with material over-prep waste get a lowered prep recommendation with
+   719→ * a persisted confidence score and daily cost saving. Replaces all PENDING
+   720→ * rows (ACCEPTED / DISMISSED history is kept).
+   721→ */
+   722→export async function runPrepAnalysis(tenantId: string): Promise<PrepAdjustmentDTO[]> {
+   723→  const from = daysAgoDate(PREP_WINDOW_DAYS - 1);
+   724→
+   725→  const [index, orders, wasteLogs, forecast] = await Promise.all([
+   726→    loadRecipeIndex(tenantId),
+   727→    db.order.findMany({
+   728→      where: { tenantId, createdAt: { gte: from }, status: { not: "CANCELLED" } },
+   729→      select: { createdAt: true, itemsJson: true },
+   730→    }),
+   731→    db.wasteLog.findMany({
+   732→      where: { tenantId, kind: "MENU_ITEM", createdAt: { gte: from } },
+   733→      select: { menuItemId: true, servings: true, reason: true },
+   734→    }),
+   735→    getLatestForecastRun(tenantId),
+   736→  ]);
+   737→
+   738→  // Sold quantity + distinct sale days per item (snapshot lines, by id or name).
+   739→  const stats = new Map<string, PrepItemStats>();
+   740→  const byId = new Map(index.map((i) => [i.menuItemId, i]));
+   741→  const byName = new Map(index.map((i) => [i.name.trim().toLowerCase(), i]));
+   742→  for (const order of orders) {
+   743→    const lines: OrderItemSnapshot[] = parseOrderItems(order.itemsJson);
+   744→    const day = dayKey(order.createdAt);
+   745→    for (const line of lines) {
+   746→      const item =
+   747→        (line.menuItemId ? byId.get(line.menuItemId) : undefined) ??
+   748→        byName.get(line.name.trim().toLowerCase());
+   749→      if (!item) continue;
+   750→      const s = stats.get(item.menuItemId) ?? { soldQty: 0, saleDays: new Set<string>() };
+   751→      s.soldQty += line.qty;
+   752→      s.saleDays.add(day);
+   753→      stats.set(item.menuItemId, s);
+   754→    }
+   755→  }
+   756→
+   757→  // Waste per item (all reasons + over-prep subset).
+   758→  const waste = new Map<string, { qty: number; overPrep: number }>();
+   759→  for (const log of wasteLogs) {
+   760→    if (!log.menuItemId) continue;
+   761→    const w = waste.get(log.menuItemId) ?? { qty: 0, overPrep: 0 };
+   762→    const servings = Math.round(log.servings);
+   763→    w.qty += servings;
+   764→    if ((OVER_PREP_WASTE_REASONS as readonly string[]).includes(log.reason)) w.overPrep += servings;
+   765→    waste.set(log.menuItemId, w);
+   766→  }
+   767→
+   768→  // Phase 4 forecast as the "current prep" baseline when available.
+   769→  const forecastPrep = new Map<string, number>();
+   770→  if (forecast) {
+   771→    for (const item of forecast.items) {
+   772→      const tomorrow = item.perDay[0]?.suggestedPrep;
+   773→      if (tomorrow != null) forecastPrep.set(item.menuItemId, tomorrow);
+   774→    }
+   775→  }
+   776→
+   777→  interface Candidate {
+   778→    item: RecipeItemInfo;
+   779→    currentPrep: number;
+   780→    suggestedPrep: number;
+   781→    demandAvg: number;
+   782→    soldQty: number;
+   783→    wasteQty: number;
+   784→    overPrepWasteQty: number;
+   785→    excessShare: number;
+   786→    confidence: number;
+   787→    dailySaving: number;
+   788→  }
+   789→  const candidates: Candidate[] = [];
+   790→
+   791→  for (const item of index) {
+   792→    const s = stats.get(item.menuItemId);
+   793→    const w = waste.get(item.menuItemId) ?? { qty: 0, overPrep: 0 };
+   794→    const soldQty = s?.soldQty ?? 0;
+   795→    if (soldQty < 5 || w.overPrep < 2) continue; // not enough signal / no actionable excess
+   796→
+   797→    const demandAvg = soldQty / PREP_WINDOW_DAYS;
+   798→    const inferredPrep = Math.ceil((soldQty + w.overPrep) / PREP_WINDOW_DAYS);
+   799→    const fp = forecastPrep.get(item.menuItemId);
+   800→    const currentPrep = fp != null ? Math.max(fp, inferredPrep) : inferredPrep;
+   801→
+   802→    const totalThroughput = soldQty + w.overPrep;
+   803→    const excessShare = totalThroughput > 0 ? w.overPrep / totalThroughput : 0;
+   804→
+   805→    // Safety buffer shrinks linearly: full +15% when excess ≤ 0% of throughput,
+   806→    // down to +0% once excess reaches 25%.
+   807→    const buffer = 0.15 * (1 - Math.min(excessShare / 0.25, 1));
+   808→    const suggestedPrep = Math.max(1, Math.ceil(demandAvg * (1 + buffer)));
+   809→    if (currentPrep - suggestedPrep < 1) continue; // nothing material to cut
+   810→
+   811→    const saleDays = s?.saleDays.size ?? 0;
+   812→    const confidence = Math.min(
+   813→      0.95,
+   814→      0.4 + 0.4 * Math.min(1, soldQty / 60) + 0.15 * Math.min(1, saleDays / 10)
+   815→    );
+   816→    const dailySaving = round2((currentPrep - suggestedPrep) * item.costPerServing);
+   817→
+   818→    candidates.push({
+   819→      item,
+   820→      currentPrep,
+   821→      suggestedPrep,
+   822→      demandAvg: round2(demandAvg),
+   823→      soldQty,
+   824→      wasteQty: w.qty,
+   825→      overPrepWasteQty: w.overPrep,
+   826→      excessShare,
+   827→      confidence: round2(confidence),
+   828→      dailySaving,
+   829→    });
+   830→  }
+   831→
+   832→  candidates.sort((a, b) => b.dailySaving - a.dailySaving);
+   833→  const top = candidates.slice(0, MAX_PREP_SUGGESTIONS);
+   834→
+   835→  // Replace PENDING rows with this run (history is preserved).
+   836→  await db.prepAdjustment.deleteMany({ where: { tenantId, status: "PENDING" } });
+   837→  const rows = await Promise.all(
+   838→    top.map((c) =>
+   839→      db.prepAdjustment.create({
+   840→        data: {
+   841→          tenantId,
+   842→          menuItemId: c.item.menuItemId,
+   843→          itemName: c.item.name,
+   844→          currentPrep: c.currentPrep,
+   845→          suggestedPrep: c.suggestedPrep,
+   846→          demandAvg: c.demandAvg,
+   847→          soldQty: c.soldQty,
+   848→          wasteQty: c.wasteQty,
+   849→          overPrepWasteQty: c.overPrepWasteQty,
+   850→          windowDays: PREP_WINDOW_DAYS,
+   851→          dailySaving: c.dailySaving,
+   852→          confidence: c.confidence,
+   853→          status: "PENDING",
+   854→        },
+   855→      })
+   856→    )
+   857→  );
+   858→
+   859→  // nameAr/nameFr are not stored on the row — enrich from the live menu.
+   860→  return rows.map((row) => {
+   861→    const info = byId.get(row.menuItemId);
+   862→    return toPrepDTO({
+   863→      ...row,
+   864→      nameAr: info?.nameAr ?? null,
+   865→      nameFr: info?.nameFr ?? null,
+   866→    });
+   867→  });
+   868→}
+   869→
+   870→/** Lists suggestions: current PENDING set + decided history (newest first). */
+   871→export async function listPrepAdjustments(tenantId: string): Promise<{
+   872→  pending: PrepAdjustmentDTO[];
+   873→  history: PrepAdjustmentDTO[];
+   874→}> {
+   875→  const [rows, index] = await Promise.all([
+   876→    db.prepAdjustment.findMany({ where: { tenantId }, orderBy: { createdAt: "desc" } }),
+   877→    loadRecipeIndex(tenantId),
+   878→  ]);
+   879→  const byId = new Map(index.map((i) => [i.menuItemId, i]));
+   880→  const all = rows.map((row) =>
+   881→    toPrepDTO({
+   882→      ...row,
+   883→      nameAr: byId.get(row.menuItemId)?.nameAr ?? null,
+   884→      nameFr: byId.get(row.menuItemId)?.nameFr ?? null,
+   885→    })
+   886→  );
+   887→  return {
+   888→    pending: all.filter((s) => s.status === "PENDING"),
+   889→    history: all.filter((s) => s.status !== "PENDING").slice(0, 24),
+   890→  };
+   891→}
+   892→
+   893→/* ------------------------------ surplus repurposing engine ------------------------------ */
+   894→
+   895→function toSpecialDTO(row: {
+   896→  id: string;
+   897→  name: string;
+   898→  nameAr: string | null;
+   899→  nameFr: string | null;
+   900→  description: string;
+   901→  descriptionAr: string | null;
+   902→  descriptionFr: string | null;
+   903→  baseMenuItemId: string | null;
+   904→  baseItemName: string;
+   905→  surplusIngredientId: string;
+   906→  surplusIngredientName: string;
+   907→  surplusQty: number;
+   908→  servingsFromSurplus: number;
+   909→  compositionJson: string;
+   910→  estimatedCost: number;
+   911→  suggestedPrice: number;
+   912→  marginPct: number;
+   913→  potentialRecovery: number;
+   914→  confidence: number;
+   915→  source: string;
+   916→  status: string;
+   917→  publishedMenuItemId: string | null;
+   918→  createdAt: Date;
+   919→}): SpecialSuggestionDTO {
+   920→  let composition: SpecialCompositionLine[] = [];
+   921→  try {
+   922→    const parsed = JSON.parse(row.compositionJson) as unknown;
+   923→    if (Array.isArray(parsed)) composition = parsed as SpecialCompositionLine[];
+   924→  } catch {
+   925→    composition = [];
+   926→  }
+   927→  return {
+   928→    id: row.id,
+   929→    name: row.name,
+   930→    nameAr: row.nameAr,
+   931→    nameFr: row.nameFr,
+   932→    description: row.description,
+   933→    descriptionAr: row.descriptionAr,
+   934→    descriptionFr: row.descriptionFr,
+   935→    baseMenuItemId: row.baseMenuItemId,
+   936→    baseItemName: row.baseItemName,
+   937→    surplusIngredientId: row.surplusIngredientId,
+   938→    surplusIngredientName: row.surplusIngredientName,
+   939→    surplusQty: row.surplusQty,
+   940→    servingsFromSurplus: row.servingsFromSurplus,
+   941→    composition,
+   942→    estimatedCost: row.estimatedCost,
+   943→    suggestedPrice: row.suggestedPrice,
+   944→    marginPct: row.marginPct,
+   945→    potentialRecovery: row.potentialRecovery,
+   946→    confidence: row.confidence,
+   947→    source: row.source === "RULE" ? "RULE" : "AI",
+   948→    status: row.status as SpecialSuggestionDTO["status"],
+   949→    publishedMenuItemId: row.publishedMenuItemId,
+   950→    createdAt: row.createdAt.toISOString(),
+   951→  };
+   952→}
+   953→
+   954→interface SurplusCandidate {
+   955→  ingredient: { id: string; name: string; unit: string; unitCost: number; stockQty: number };
+   956→  surplusQty: number;
+   957→  daysOfStock: number | null;
+   958→  surplusValue: number;
+   959→  baseItem: RecipeItemInfo;
+   960→  recipeQty: number; // of the surplus ingredient in the base recipe
+   961→  baseDailySold: number;
+   962→  servingsFromSurplus: number;
+   963→}
+   964→
+   965→/**
+   966→ * Detects surplus ingredients (stock outliving consumption) and picks, for
+   967→ * each, the recipe that burns the surplus fastest.
+   968→ */
+   969→async function buildSurplusCandidates(tenantId: string): Promise<SurplusCandidate[]> {
+   970→  const from = daysAgoDate(SURPLUS_WINDOW_DAYS - 1);
+   971→  const [index, ingredients, orders] = await Promise.all([
+   972→    loadRecipeIndex(tenantId),
+   973→    db.ingredient.findMany({ where: { tenantId } }),
+   974→    db.order.findMany({
+   975→      where: { tenantId, createdAt: { gte: from }, status: { not: "CANCELLED" } },
+   976→      select: { itemsJson: true },
+   977→    }),
+   978→  ]);
+   979→
+   980→  // Daily sold qty per menu item over the window.
+   981→  const soldByItem = new Map<string, number>();
+   982→  const byId = new Map(index.map((i) => [i.menuItemId, i]));
+   983→  const byName = new Map(index.map((i) => [i.name.trim().toLowerCase(), i]));
+   984→  for (const order of orders) {
+   985→    for (const line of parseOrderItems(order.itemsJson)) {
+   986→      const item =
+   987→        (line.menuItemId ? byId.get(line.menuItemId) : undefined) ??
+   988→        byName.get(line.name.trim().toLowerCase());
+   989→      if (!item) continue;
+   990→      soldByItem.set(item.menuItemId, (soldByItem.get(item.menuItemId) ?? 0) + line.qty);
+   991→    }
+   992→  }
+   993→  const dailySold = (menuItemId: string) => (soldByItem.get(menuItemId) ?? 0) / SURPLUS_WINDOW_DAYS;
+   994→
+   995→  // Daily consumption per ingredient = Σ (item daily sold × recipe qty).
+   996→  const usagePerDay = new Map<string, number>();
+   997→  const recipeUsers = new Map<string, RecipeItemInfo[]>();
+   998→  for (const item of index) {
+   999→    for (const line of item.lines) {
+  1000→      usagePerDay.set(
+  1001→        line.ingredientId,
+  1002→        (usagePerDay.get(line.ingredientId) ?? 0) + dailySold(item.menuItemId) * line.qty
+  1003→      );
+  1004→      const users = recipeUsers.get(line.ingredientId) ?? [];
+  1005→      users.push(item);
+  1006→      recipeUsers.set(line.ingredientId, users);
+  1007→    }
+  1008→  }
+  1009→
+  1010→  const candidates: SurplusCandidate[] = [];
+  1011→  for (const ingredient of ingredients) {
+  1012→    const users = recipeUsers.get(ingredient.id) ?? [];
+  1013→    if (!users.length) continue; // unused ingredients can't be repurposed via recipes
+  1014→    const use = usagePerDay.get(ingredient.id) ?? 0;
+  1015→    const surplusQty = use > 0
+  1016→      ? ingredient.stockQty - use * SURPLUS_DAYS_THRESHOLD
+  1017→      : ingredient.stockQty; // no consumption at all → everything is surplus
+  1018→    if (surplusQty <= 0) continue;
+  1019→    const surplusValue = round2(surplusQty * ingredient.unitCost);
+  1020→    if (surplusValue < MIN_SURPLUS_VALUE) continue;
+  1021→
+  1022→    // Base item: the recipe consuming the most of this ingredient per day.
+  1023→    let base: { item: RecipeItemInfo; qty: number; rate: number } | null = null;
+  1024→    for (const item of users) {
+  1025→      const line = item.lines.find((l) => l.ingredientId === ingredient.id);
+  1026→      if (!line || line.qty <= 0) continue;
+  1027→      const rate = dailySold(item.menuItemId) * line.qty;
+  1028→      if (!base || rate > base.rate || (rate === base.rate && line.qty > base.qty)) {
+  1029→        base = { item, qty: line.qty, rate };
+  1030→      }
+  1031→    }
+  1032→    if (!base) continue;
+  1033→
+  1034→    candidates.push({
+  1035→      ingredient: {
+  1036→        id: ingredient.id,
+  1037→        name: ingredient.name,
+  1038→        unit: ingredient.unit,
+  1039→        unitCost: ingredient.unitCost,
+  1040→        stockQty: ingredient.stockQty,
+  1041→      },
+  1042→      surplusQty: round2(surplusQty),
+  1043→      daysOfStock: use > 0 ? round2(ingredient.stockQty / use) : null,
+  1044→      surplusValue,
+  1045→      baseItem: base.item,
+  1046→      recipeQty: base.qty,
+  1047→      baseDailySold: round2(dailySold(base.item.menuItemId)),
+  1048→      servingsFromSurplus: round2(surplusQty / base.qty),
+  1049→    });
+  1050→  }
+  1051→
+  1052→  candidates.sort((a, b) => b.surplusValue - a.surplusValue);
+  1053→  return candidates.slice(0, MAX_SPECIAL_SUGGESTIONS);
+  1054→}
+  1055→
+  1056→/** Deterministic trilingual fallback naming when the LLM is unavailable. */
+  1057→function fallbackNaming(c: SurplusCandidate, price: number): {
+  1058→  name: string;
+  1059→  nameAr: string;
+  1060→  nameFr: string;
+  1061→  description: string;
+  1062→  descriptionAr: string;
+  1063→  descriptionFr: string;
+  1064→} {
+  1065→  return {
+  1066→    name: `${c.baseItem.name} Rescue Special`,
+  1067→    nameAr: `عرض إنقاذ ${c.baseItem.nameAr ?? c.baseItem.name}`,
+  1068→    nameFr: `Spécial Rescue ${c.baseItem.nameFr ?? c.baseItem.name}`,
+  1069→    description: `Limited-time special built on our ${c.baseItem.name} recipe to use up fresh ${c.ingredient.name} stock before it turns — same taste, kinder price (${price}).`,
+  1070→    descriptionAr: `عرض لفترة محدودة مبني على وصفة ${c.baseItem.nameAr ?? c.baseItem.name} لاستهلاك مخزون ${c.ingredient.name} الطازج قبل فساده — نفس المذاق وسعر ألطف.`,
+  1071→    descriptionFr: `Spécial à durée limitée inspiré de notre ${c.baseItem.nameFr ?? c.baseItem.name}, pour écouler le stock frais de ${c.ingredient.name} avant péremption — même goût, prix plus doux.`,
+  1072→  };
+  1073→}
+  1074→
+  1075→/** One LLM round-trip naming every candidate (falls back per-candidate on failure). */
+  1076→async function aiNaming(
+  1077→  cafeName: string,
+  1078→  currency: string,
+  1079→  candidates: SurplusCandidate[],
+  1080→  prices: number[]
+  1081→): Promise<Map<string, Awaited<ReturnType<typeof fallbackNaming>>>> {
+  1082→  const result = new Map<string, ReturnType<typeof fallbackNaming>>();
+  1083→  try {
+  1084→    const zai = await ZAI.create();
+  1085→    const payload = candidates.map((c, i) => ({
+  1086→      surplusIngredient: c.ingredient.name,
+  1087→      surplusQty: `${c.surplusQty} ${c.ingredient.unit}`,
+  1088→      baseRecipe: c.baseItem.name,
+  1089→      specialPrice: `${prices[i]} ${currency}`,
+  1090→      cafeName,
+  1091→    }));
+  1092→    const completion = await zai.chat.completions.create({
+  1093→      messages: [
+  1094→        {
+  1095→          role: "assistant",
+  1096→          content:
+  1097→            "You are a café menu copywriter creating anti-waste 'rescue specials'. For each JSON candidate, invent ONE appealing limited-time special name (max 5 words, mention or evoke the base recipe, never the word 'waste' or 'surplus') and a 1-sentence appetizing description (max 22 words) that subtly frames it as fresh and limited. Return ONLY a JSON array, one object per candidate in the same order, each with keys: name, nameAr, nameFr, description, descriptionAr, descriptionFr (Arabic and French must be natural, fluent translations). No markdown fences.",
+  1098→        },
+  1099→        { role: "user", content: JSON.stringify(payload) },
+  1100→      ],
+  1101→      thinking: { type: "disabled" },
+  1102→    });
+  1103→    const raw = completion.choices[0]?.message?.content?.trim() ?? "";
+  1104→    const cleaned = raw.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  1105→    const parsed = JSON.parse(cleaned) as unknown;
+  1106→    if (!Array.isArray(parsed)) throw new Error("not an array");
+  1107→    candidates.forEach((c, i) => {
+  1108→      const entry = parsed[i] as Record<string, unknown> | undefined;
+  1109→      const str = (v: unknown, max = 120) =>
+  1110→        typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
+  1111→      const fb = fallbackNaming(c, prices[i]);
+  1112→      result.set(c.ingredient.id, {
+  1113→        name: str(entry?.name, 60) ?? fb.name,
+  1114→        nameAr: str(entry?.nameAr, 60) ?? fb.nameAr,
+  1115→        nameFr: str(entry?.nameFr, 60) ?? fb.nameFr,
+  1116→        description: str(entry?.description) ?? fb.description,
+  1117→        descriptionAr: str(entry?.descriptionAr) ?? fb.descriptionAr,
+  1118→        descriptionFr: str(entry?.descriptionFr) ?? fb.descriptionFr,
+  1119→      });
+  1120→    });
+  1121→  } catch (err) {
+  1122→    console.error("[waste] AI naming failed, using deterministic fallbacks", err);
+  1123→  }
+  1124→  return result;
+  1125→}
+  1126→
+  1127→/**
+  1128→ * Generates surplus-rescue special suggestions: detect surplus, price the
+  1129→ * special to recover cost plus margin, name it with the LLM (fallback to
+  1130→ * templates) and persist PENDING rows. Replaces previous PENDING rows.
+  1131→ */
+  1132→export async function generateSpecialSuggestions(tenantId: string): Promise<SpecialSuggestionDTO[]> {
+  1133→  const tenant = await db.tenant.findUnique({ where: { id: tenantId } });
+  1134→  if (!tenant) return [];
+  1135→  const candidates = await buildSurplusCandidates(tenantId);
+  1136→  if (!candidates.length) return [];
+  1137→
+  1138→  // Pricing: cover cost ×1.4 or 80% of the base price, whichever is higher,
+  1139→  // but never exceed the base price (a special must look like a deal).
+  1140→  const priced = candidates.map((c) => {
+  1141→    const cost = c.baseItem.costPerServing;
+  1142→    const price = Math.min(
+  1143→      c.baseItem.price,
+  1144→      round2(Math.max(cost * 1.4, c.baseItem.price * 0.8))
+  1145→    );
+  1146→    return { c, cost, price };
+  1147→  });
+  1148→
+  1149→  const naming = await aiNaming(tenant.name, tenant.currency, candidates, priced.map((p) => p.price));
+  1150→
+  1151→  await db.specialSuggestion.deleteMany({ where: { tenantId, status: "PENDING" } });
+  1152→
+  1153→  const rows: Awaited<ReturnType<typeof db.specialSuggestion.create>>[] = [];
+  1154→  for (const { c, cost, price } of priced) {
+  1155→    const marginPct = price > 0 ? round2(((price - cost) / price) * 100) : 0;
+  1156→    const confidence = Math.min(
+  1157→      0.92,
+  1158→      0.45 + 0.1 * Math.min(1, c.baseDailySold / 10) + 0.15 * Math.min(1, c.surplusValue / 25)
+  1159→    );
+  1160→    const names = naming.get(c.ingredient.id) ?? fallbackNaming(c, price);
+  1161→    const composition: SpecialCompositionLine[] = c.baseItem.lines.map((l) => ({
+  1162→      ingredientId: l.ingredientId,
+  1163→      name: l.name,
+  1164→      unit: l.unit,
+  1165→      qty: l.qty,
+  1166→      unitCost: l.unitCost,
+  1167→      cost: round2(l.qty * l.unitCost),
+  1168→    }));
+  1169→
+  1170→    rows.push(
+  1171→      await db.specialSuggestion.create({
+  1172→        data: {
+  1173→          tenantId,
+  1174→          name: names.name,
+  1175→          nameAr: names.nameAr,
+  1176→          nameFr: names.nameFr,
+  1177→          description: names.description,
+  1178→          descriptionAr: names.descriptionAr,
+  1179→          descriptionFr: names.descriptionFr,
+  1180→          baseMenuItemId: c.baseItem.menuItemId,
+  1181→          baseItemName: c.baseItem.name,
+  1182→          surplusIngredientId: c.ingredient.id,
+  1183→          surplusIngredientName: c.ingredient.name,
+  1184→          surplusQty: c.surplusQty,
+  1185→          servingsFromSurplus: Math.max(1, Math.floor(c.servingsFromSurplus)),
+  1186→          compositionJson: JSON.stringify(composition),
+  1187→          estimatedCost: cost,
+  1188→          suggestedPrice: price,
+  1189→          marginPct,
+  1190→          potentialRecovery: round2(c.surplusValue),
+  1191→          confidence: round2(confidence),
+  1192→          source: naming.has(c.ingredient.id) ? "AI" : "RULE",
+  1193→          status: "PENDING",
+  1194→        },
+  1195→      })
+  1196→    );
+  1197→  }
+  1198→
+  1199→  return rows.map(toSpecialDTO);
+  1200→}
+  1201→
+  1202→/** Lists suggestions: current PENDING set + decided history (newest first). */
+  1203→export async function listSpecialSuggestions(tenantId: string): Promise<{
+  1204→  pending: SpecialSuggestionDTO[];
+  1205→  history: SpecialSuggestionDTO[];
+  1206→}> {
+  1207→  const rows = await db.specialSuggestion.findMany({
+  1208→    where: { tenantId },
+  1209→    orderBy: { createdAt: "desc" },
+  1210→  });
+  1211→  const all = rows.map(toSpecialDTO);
+  1212→  return {
+  1213→    pending: all.filter((s) => s.status === "PENDING"),
+  1214→    history: all.filter((s) => s.status !== "PENDING").slice(0, 24),
+  1215→  };
+  1216→}
+  1217→
+  1218→/**
+  1219→ * Publishes a suggestion to the REAL menu: creates/ reuses a "Specials"
+  1220→ * category, adds the menu item at the suggested price (with the copied
+  1221→ * recipe so live orders keep deducting the surplus ingredient) and marks
+  1222→ * the suggestion PUBLISHED.
+  1223→ */
+  1224→export async function publishSpecial(
+  1225→  tenantId: string,
+  1226→  suggestionId: string
+  1227→): Promise<{ menuItemId: string } | { error: string }> {
+  1228→  const suggestion = await db.specialSuggestion.findFirst({
+  1229→    where: { id: suggestionId, tenantId },
+  1230→  });
+  1231→  if (!suggestion) return { error: "Suggestion not found." };
+  1232→  if (suggestion.status !== "PENDING") {
+  1233→    return { error: "This suggestion has already been handled." };
+  1234→  }
+  1235→
+  1236→  let specialsCategory = await db.category.findFirst({
+  1237→    where: { tenantId, name: "Specials" },
+  1238→  });
+  1239→  if (!specialsCategory) {
+  1240→    const count = await db.category.count({ where: { tenantId } });
+  1241→    specialsCategory = await db.category.create({
+  1242→      data: {
+  1243→        tenantId,
+  1244→        name: "Specials",
+  1245→        nameAr: "العروض الخاصة",
+  1246→        nameFr: "Spécialités",
+  1247→        sortOrder: 90 + count,
+  1248→      },
+  1249→    });
+  1250→  }
+  1251→
+  1252→  const baseItem = suggestion.baseMenuItemId
+  1253→    ? await db.menuItem.findUnique({ where: { id: suggestion.baseMenuItemId } })
+  1254→    : null;
+  1255→
+  1256→  const created = await db.menuItem.create({
+  1257→    data: {
+  1258→      tenantId,
+  1259→      categoryId: specialsCategory.id,
+  1260→      name: suggestion.name,
+  1261→      nameAr: suggestion.nameAr,
+  1262→      nameFr: suggestion.nameFr,
+  1263→      description: suggestion.description,
+  1264→      descriptionAr: suggestion.descriptionAr,
+  1265→      descriptionFr: suggestion.descriptionFr,
+  1266→      price: suggestion.suggestedPrice,
+  1267→      unitCost: suggestion.estimatedCost, // keeps margin analytics accurate
+  1268→      imageUrl: baseItem?.imageUrl ?? null,
+  1269→      available: true,
+  1270→      sortOrder: 0,
+  1271→      tempPreference: baseItem?.tempPreference ?? "NEUTRAL",
+  1272→    },
+  1273→  });
+  1274→
+  1275→  // Copy the base recipe so orders for the special deduct the SAME ingredients
+  1276→  // (the surplus burns down as the special sells).
+  1277→  if (suggestion.baseMenuItemId) {
+  1278→    const recipeLines = await db.recipeItem.findMany({
+  1279→      where: { menuItemId: suggestion.baseMenuItemId },
+  1280→    });
+  1281→    for (const line of recipeLines) {
+  1282→      await db.recipeItem.create({
+  1283→        data: {
+  1284→          menuItemId: created.id,
+  1285→          ingredientId: line.ingredientId,
+  1286→          qty: line.qty,
+  1287→        },
+  1288→      });
+  1289→    }
+  1290→  }
+  1291→
+  1292→  await db.specialSuggestion.update({
+  1293→    where: { id: suggestion.id },
+  1294→    data: { status: "PUBLISHED", publishedMenuItemId: created.id },
+  1295→  });
+  1296→
+  1297→  return { menuItemId: created.id };
+  1298→}
+  1299→

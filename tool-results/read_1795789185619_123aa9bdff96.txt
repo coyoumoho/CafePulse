@@ -1,0 +1,1157 @@
+     1→"use client";
+     2→
+     3→// Phase 2 menu manager — trilingual categories (reorderable) + full item
+     4→// table with inline realtime price editing, availability toggles, stock
+     5→// badges and image uploads. Every mutation is permission-gated client-side
+     6→// with can(); the API remains the real enforcement point.
+     7→
+     8→import { useMemo, useRef, useState } from "react";
+     9→import {
+    10→  ChevronDown,
+    11→  ChevronUp,
+    12→  ImageOff,
+    13→  Pencil,
+    14→  Plus,
+    15→  Search,
+    16→  Trash2,
+    17→  UtensilsCrossed,
+    18→} from "lucide-react";
+    19→import { toast } from "sonner";
+    20→import { Alert, AlertDescription } from "@/components/ui/alert";
+    21→import {
+    22→  AlertDialog,
+    23→  AlertDialogAction,
+    24→  AlertDialogCancel,
+    25→  AlertDialogContent,
+    26→  AlertDialogDescription,
+    27→  AlertDialogFooter,
+    28→  AlertDialogHeader,
+    29→  AlertDialogTitle,
+    30→} from "@/components/ui/alert-dialog";
+    31→import { Badge } from "@/components/ui/badge";
+    32→import { Button } from "@/components/ui/button";
+    33→import { Card, CardContent } from "@/components/ui/card";
+    34→import {
+    35→  Dialog,
+    36→  DialogContent,
+    37→  DialogDescription,
+    38→  DialogFooter,
+    39→  DialogHeader,
+    40→  DialogTitle,
+    41→} from "@/components/ui/dialog";
+    42→import { Input } from "@/components/ui/input";
+    43→import { Label } from "@/components/ui/label";
+    44→import {
+    45→  Select,
+    46→  SelectContent,
+    47→  SelectItem,
+    48→  SelectTrigger,
+    49→  SelectValue,
+    50→} from "@/components/ui/select";
+    51→import { Skeleton } from "@/components/ui/skeleton";
+    52→import { Switch } from "@/components/ui/switch";
+    53→import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+    54→import { Textarea } from "@/components/ui/textarea";
+    55→import { RefreshButton } from "@/components/shared/refresh-button";
+    56→import { apiDelete, apiPatch, apiPost, refreshSession } from "@/lib/api";
+    57→import { useApiData } from "@/lib/use-api-data";
+    58→import { can } from "@/lib/permissions";
+    59→import { useAuthStore } from "@/store/auth";
+    60→import { useI18n } from "@/lib/i18n";
+    61→import { cn } from "@/lib/utils";
+    62→import type { CategoryDTO, MenuItemDTO } from "@/lib/types";
+    63→
+    64→/* ------------------------------ item dialog form ------------------------------ */
+    65→
+    66→interface ItemFormState {
+    67→  name: string;
+    68→  nameAr: string;
+    69→  nameFr: string;
+    70→  description: string;
+    71→  descriptionAr: string;
+    72→  descriptionFr: string;
+    73→  categoryId: string; // "none" = uncategorized
+    74→  price: string;
+    75→  imageUrl: string;
+    76→  available: boolean;
+    77→  trackStock: boolean;
+    78→  stockCount: string;
+    79→  lowStockAt: string;
+    80→}
+    81→
+    82→const EMPTY_ITEM_FORM: ItemFormState = {
+    83→  name: "",
+    84→  nameAr: "",
+    85→  nameFr: "",
+    86→  description: "",
+    87→  descriptionAr: "",
+    88→  descriptionFr: "",
+    89→  categoryId: "none",
+    90→  price: "",
+    91→  imageUrl: "",
+    92→  available: true,
+    93→  trackStock: false,
+    94→  stockCount: "0",
+    95→  lowStockAt: "5",
+    96→};
+    97→
+    98→function itemFormFromItem(item: MenuItemDTO): ItemFormState {
+    99→  return {
+   100→    name: item.name,
+   101→    nameAr: item.nameAr ?? "",
+   102→    nameFr: item.nameFr ?? "",
+   103→    description: item.description ?? "",
+   104→    descriptionAr: item.descriptionAr ?? "",
+   105→    descriptionFr: item.descriptionFr ?? "",
+   106→    categoryId: item.categoryId ?? "none",
+   107→    price: String(item.price),
+   108→    imageUrl: item.imageUrl ?? "",
+   109→    available: item.available,
+   110→    trackStock: item.trackStock,
+   111→    stockCount: String(item.stockCount),
+   112→    lowStockAt: String(item.lowStockAt),
+   113→  };
+   114→}
+   115→
+   116→/* ------------------------------ small pieces ------------------------------ */
+   117→
+   118→/** Rounded image thumbnail with a graceful muted fallback. */
+   119→function ItemThumb({ item, size = "h-11 w-11" }: { item: MenuItemDTO; size?: string }) {
+   120→  const [broken, setBroken] = useState(false);
+   121→  const { pick } = useI18n();
+   122→  if (!item.imageUrl || broken) {
+   123→    return (
+   124→      <div
+   125→        className={cn(
+   126→          "flex shrink-0 items-center justify-center rounded-lg border bg-muted/60 text-muted-foreground/70",
+   127→          size
+   128→        )}
+   129→        aria-hidden="true"
+   130→      >
+   131→        <ImageOff className="h-4 w-4" />
+   132→      </div>
+   133→    );
+   134→  }
+   135→  return (
+   136→    <img
+   137→      src={item.imageUrl}
+   138→      alt={pick(item, "name")}
+   139→      className={cn("shrink-0 rounded-lg border object-cover", size)}
+   140→      loading="lazy"
+   141→      onError={() => setBroken(true)}
+   142→    />
+   143→  );
+   144→}
+   145→
+   146→/* ------------------------------ component ------------------------------ */
+   147→
+   148→export function MenuManager() {
+   149→  const { t, pick } = useI18n();
+   150→
+   151→  // Role gating (mirrors the server's permission matrix — the API is the
+   152→  // real enforcement point, this only hides controls).
+   153→  const role = useAuthStore((s) => s.user?.role);
+   154→  const canWrite = can(role, "menu:write");
+   155→  const canDelete = can(role, "menu:delete");
+   156→
+   157→  const cats = useApiData<{ categories: CategoryDTO[] }>(
+   158→    "/api/tenant/categories",
+   159→    t("menu.loadError")
+   160→  );
+   161→  const itemsData = useApiData<{ items: MenuItemDTO[] }>("/api/tenant/menu", t("menu.loadError"));
+   162→
+   163→  const categories = cats.data?.categories ?? [];
+   164→  const items = itemsData.data?.items ?? [];
+   165→
+   166→  const setItems = (updater: (prev: MenuItemDTO[]) => MenuItemDTO[]) => {
+   167→    itemsData.setData((prev) => (prev ? { items: updater(prev.items) } : prev));
+   168→  };
+   169→  const applyItem = (item: MenuItemDTO) => {
+   170→    setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)));
+   171→  };
+   172→
+   173→  /* -- filters -- */
+   174→  const [query, setQuery] = useState("");
+   175→  const [categoryFilter, setCategoryFilter] = useState("all");
+   176→
+   177→  const categoryById = useMemo(() => {
+   178→    const map = new Map<string, CategoryDTO>();
+   179→    for (const c of categories) map.set(c.id, c);
+   180→    return map;
+   181→  }, [categories]);
+   182→
+   183→  const visibleItems = useMemo(() => {
+   184→    const q = query.trim().toLowerCase();
+   185→    return items.filter((item) => {
+   186→      if (categoryFilter !== "all" && (item.categoryId ?? "none") !== categoryFilter) return false;
+   187→      if (!q) return true;
+   188→      return [item.name, item.nameAr, item.nameFr, item.description]
+   189→        .filter(Boolean)
+   190→        .some((v) => v!.toLowerCase().includes(q));
+   191→    });
+   192→  }, [items, query, categoryFilter]);
+   193→
+   194→  /* -- category dialog -- */
+   195→  const [catDialog, setCatDialog] = useState<"add" | "edit" | null>(null);
+   196→  const [catEditing, setCatEditing] = useState<CategoryDTO | null>(null);
+   197→  const [catForm, setCatForm] = useState({ name: "", nameAr: "", nameFr: "" });
+   198→  const [catSubmitting, setCatSubmitting] = useState(false);
+   199→  const [catDeleting, setCatDeleting] = useState<CategoryDTO | null>(null);
+   200→
+   201→  function openAddCategory() {
+   202→    setCatForm({ name: "", nameAr: "", nameFr: "" });
+   203→    setCatEditing(null);
+   204→    setCatDialog("add");
+   205→  }
+   206→  function openEditCategory(c: CategoryDTO) {
+   207→    setCatForm({ name: c.name, nameAr: c.nameAr ?? "", nameFr: c.nameFr ?? "" });
+   208→    setCatEditing(c);
+   209→    setCatDialog("edit");
+   210→  }
+   211→
+   212→  async function submitCategory(e: React.FormEvent) {
+   213→    e.preventDefault();
+   214→    if (catSubmitting || !catDialog) return;
+   215→    const name = catForm.name.trim();
+   216→    if (name.length < 2 || name.length > 60) {
+   217→      toast.error(t("menu.nameRequired"));
+   218→      return;
+   219→    }
+   220→    setCatSubmitting(true);
+   221→    // Empty strings clear the translation server-side ("" → null); omitting
+   222→    // the field would leave it unchanged, which would break clearing in edit mode.
+   223→    const payload = { name, nameAr: catForm.nameAr.trim(), nameFr: catForm.nameFr.trim() };
+   224→    const res =
+   225→      catDialog === "add"
+   226→        ? await apiPost<{ category: CategoryDTO }>("/api/tenant/categories", payload)
+   227→        : await apiPatch<{ category: CategoryDTO }>(`/api/tenant/categories/${catEditing?.id}`, payload);
+   228→    setCatSubmitting(false);
+   229→    if (res.ok && res.data) {
+   230→      if (catDialog === "add") {
+   231→        cats.setData((prev) =>
+   232→          prev ? { categories: [...prev.categories, res.data!.category] } : prev
+   233→        );
+   234→      } else {
+   235→        cats.setData((prev) =>
+   236→          prev
+   237→            ? {
+   238→                categories: prev.categories.map((c) =>
+   239→                  c.id === res.data!.category.id ? { ...c, ...res.data!.category } : c
+   240→                ),
+   241→              }
+   242→            : prev
+   243→        );
+   244→      }
+   245→      toast.success(t("menu.categorySaved"));
+   246→      setCatDialog(null);
+   247→    } else {
+   248→      toast.error(res.error ?? t("menu.categorySaveFailed"));
+   249→    }
+   250→  }
+   251→
+   252→  async function deleteCategory() {
+   253→    if (!catDeleting) return;
+   254→    const target = catDeleting;
+   255→    setCatDeleting(null);
+   256→    const res = await apiDelete(`/api/tenant/categories/${target.id}`);
+   257→    if (res.ok) {
+   258→      cats.setData((prev) =>
+   259→        prev ? { categories: prev.categories.filter((c) => c.id !== target.id) } : prev
+   260→      );
+   261→      toast.success(t("menu.categoryDeleted"));
+   262→      if (categoryFilter === target.id) setCategoryFilter("all");
+   263→    } else if (res.status === 409) {
+   264→      toast.error(t("menu.deleteCategoryInUse"));
+   265→    } else {
+   266→      toast.error(res.error ?? t("menu.categoryDeleteFailed"));
+   267→    }
+   268→  }
+   269→
+   270→  /** Swap a category with its neighbor (both get each other's sortOrder). */
+   271→  async function moveCategory(index: number, dir: -1 | 1) {
+   272→    const list = categories;
+   273→    const j = index + dir;
+   274→    if (j < 0 || j >= list.length) return;
+   275→    const a = list[index];
+   276→    const b = list[j];
+   277→    // Optimistic swap.
+   278→    cats.setData((prev) => {
+   279→      if (!prev) return prev;
+   280→      const next = [...prev.categories];
+   281→      [next[index], next[j]] = [next[j], next[index]];
+   282→      return { categories: next };
+   283→    });
+   284→    const [ra, rb] = await Promise.all([
+   285→      apiPatch(`/api/tenant/categories/${a.id}`, { sortOrder: b.sortOrder }),
+   286→      apiPatch(`/api/tenant/categories/${b.id}`, { sortOrder: a.sortOrder }),
+   287→    ]);
+   288→    if (!ra.ok || !rb.ok) {
+   289→      toast.error(t("menu.reorderFailed"));
+   290→      void cats.refresh();
+   291→    }
+   292→  }
+   293→
+   294→  /* -- item dialog -- */
+   295→  const [itemDialogOpen, setItemDialogOpen] = useState(false);
+   296→  const [editingItem, setEditingItem] = useState<MenuItemDTO | null>(null);
+   297→  const [itemForm, setItemForm] = useState<ItemFormState>(EMPTY_ITEM_FORM);
+   298→  const [itemSubmitting, setItemSubmitting] = useState(false);
+   299→  const [uploading, setUploading] = useState(false);
+   300→  const fileInputRef = useRef<HTMLInputElement>(null);
+   301→  const [itemDeleting, setItemDeleting] = useState<MenuItemDTO | null>(null);
+   302→
+   303→  function openAddItem() {
+   304→    setEditingItem(null);
+   305→    setItemForm({ ...EMPTY_ITEM_FORM });
+   306→    setItemDialogOpen(true);
+   307→  }
+   308→  function openEditItem(item: MenuItemDTO) {
+   309→    setEditingItem(item);
+   310→    setItemForm(itemFormFromItem(item));
+   311→    setItemDialogOpen(true);
+   312→  }
+   313→
+   314→  async function handleImageUpload(file: File) {
+   315→    setUploading(true);
+   316→    try {
+   317→      const fd = new FormData();
+   318→      fd.append("file", file);
+   319→      // Plain fetch (multipart) — NOT apiPost. One silent refresh+retry on 401.
+   320→      let res = await fetch("/api/uploads", { method: "POST", body: fd, credentials: "same-origin" });
+   321→      if (res.status === 401 && (await refreshSession())) {
+   322→        res = await fetch("/api/uploads", { method: "POST", body: fd, credentials: "same-origin" });
+   323→      }
+   324→      const data = (await res.json().catch(() => null)) as { url?: string; error?: string } | null;
+   325→      if (res.ok && data?.url) {
+   326→        setItemForm((f) => ({ ...f, imageUrl: data.url! }));
+   327→      } else {
+   328→        toast.error(data?.error ?? t("menu.uploadFailed"));
+   329→      }
+   330→    } catch {
+   331→      toast.error(t("menu.uploadFailed"));
+   332→    } finally {
+   333→      setUploading(false);
+   334→      if (fileInputRef.current) fileInputRef.current.value = "";
+   335→    }
+   336→  }
+   337→
+   338→  async function submitItem(e: React.FormEvent) {
+   339→    e.preventDefault();
+   340→    if (itemSubmitting) return;
+   341→
+   342→    // The API requires the English/base name — when the operator only typed
+   343→    // the Arabic name, use it as the base.
+   344→    const name = itemForm.name.trim() || itemForm.nameAr.trim();
+   345→    if (name.length < 2 || name.length > 60) {
+   346→      toast.error(t("menu.nameRequired"));
+   347→      return;
+   348→    }
+   349→    const price = Number(itemForm.price);
+   350→    if (!Number.isFinite(price) || price < 0.01 || price > 10000) {
+   351→      toast.error(t("menu.priceInvalid"));
+   352→      return;
+   353→    }
+   354→
+   355→    const payload = {
+   356→      name,
+   357→      // Empty strings clear the field server-side ("" → null).
+   358→      nameAr: itemForm.nameAr.trim(),
+   359→      nameFr: itemForm.nameFr.trim(),
+   360→      description: itemForm.description.trim(),
+   361→      descriptionAr: itemForm.descriptionAr.trim(),
+   362→      descriptionFr: itemForm.descriptionFr.trim(),
+   363→      categoryId: itemForm.categoryId === "none" ? null : itemForm.categoryId,
+   364→      price,
+   365→      imageUrl: itemForm.imageUrl.trim(),
+   366→      available: itemForm.available,
+   367→      trackStock: itemForm.trackStock,
+   368→      ...(itemForm.trackStock
+   369→        ? {
+   370→            stockCount: Math.max(0, Math.trunc(Number(itemForm.stockCount) || 0)),
+   371→            lowStockAt: Math.max(0, Math.trunc(Number(itemForm.lowStockAt) || 0)),
+   372→          }
+   373→        : {}),
+   374→    };
+   375→
+   376→    setItemSubmitting(true);
+   377→    const res = editingItem
+   378→      ? await apiPatch<{ item: MenuItemDTO }>(`/api/tenant/menu/${editingItem.id}`, payload)
+   379→      : await apiPost<{ item: MenuItemDTO }>("/api/tenant/menu", payload);
+   380→    setItemSubmitting(false);
+   381→
+   382→    if (res.ok && res.data) {
+   383→      const saved = res.data.item;
+   384→      toast.success(
+   385→        editingItem ? t("menu.itemUpdated", { name: pick(saved, "name") }) : t("menu.itemAdded", { name: pick(saved, "name") })
+   386→      );
+   387→      setItemDialogOpen(false);
+   388→      // Re-fetch to keep the exact (category, sortOrder) ordering from the API.
+   389→      void itemsData.refresh();
+   390→    } else {
+   391→      toast.error(res.error ?? t("menu.itemSaveFailed"));
+   392→    }
+   393→  }
+   394→
+   395→  async function deleteItem() {
+   396→    if (!itemDeleting) return;
+   397→    const target = itemDeleting;
+   398→    setItemDeleting(null);
+   399→    const res = await apiDelete(`/api/tenant/menu/${target.id}`);
+   400→    if (res.ok) {
+   401→      setItems((prev) => prev.filter((i) => i.id !== target.id));
+   402→      toast.success(t("menu.itemDeleted", { name: pick(target, "name") }));
+   403→    } else {
+   404→      toast.error(res.error ?? t("menu.itemDeleteFailed"));
+   405→    }
+   406→  }
+   407→
+   408→  async function toggleAvailable(item: MenuItemDTO, available: boolean) {
+   409→    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, available } : i)));
+   410→    const res = await apiPatch<{ item: MenuItemDTO }>(`/api/tenant/menu/${item.id}`, { available });
+   411→    if (res.ok && res.data) {
+   412→      applyItem(res.data.item);
+   413→      toast.success(
+   414→        available
+   415→          ? t("menu.availableOn", { name: pick(item, "name") })
+   416→          : t("menu.availableOff", { name: pick(item, "name") })
+   417→      );
+   418→    } else {
+   419→      setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, available: !available } : i)));
+   420→      toast.error(res.error ?? t("menu.availableFailed"));
+   421→    }
+   422→  }
+   423→
+   424→  /* -- inline price editing (realtime price adjustment) -- */
+   425→  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+   426→  const [savingPriceId, setSavingPriceId] = useState<string | null>(null);
+   427→
+   428→  async function commitPrice(item: MenuItemDTO, draft: string) {
+   429→    setPriceDrafts((prev) => {
+   430→      const next = { ...prev };
+   431→      delete next[item.id];
+   432→      return next;
+   433→    });
+   434→    const price = Number(draft);
+   435→    if (!Number.isFinite(price) || price < 0.01 || price > 10000) {
+   436→      toast.error(t("menu.priceInvalid"));
+   437→      return;
+   438→    }
+   439→    if (Math.abs(price - item.price) < 0.005) return; // unchanged
+   440→
+   441→    const previous = item.price;
+   442→    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, price } : i))); // optimistic
+   443→    setSavingPriceId(item.id);
+   444→    const res = await apiPatch<{ item: MenuItemDTO }>(`/api/tenant/menu/${item.id}`, { price });
+   445→    setSavingPriceId(null);
+   446→    if (res.ok && res.data) {
+   447→      applyItem(res.data.item);
+   448→      toast.success(t("menu.priceUpdated", { name: pick(item, "name"), price: res.data.item.price.toFixed(2) }));
+   449→    } else {
+   450→      setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, price: previous } : i)));
+   451→      toast.error(res.error ?? t("menu.priceSaveFailed"));
+   452→    }
+   453→  }
+   454→
+   455→  /* ------------------------------ render ------------------------------ */
+   456→
+   457→  const catError = cats.error;
+   458→  const itemsError = itemsData.error;
+   459→
+   460→  return (
+   461→    <section aria-labelledby="menu-heading" className="space-y-6">
+   462→      <div className="flex flex-wrap items-end justify-between gap-3">
+   463→        <div>
+   464→          <h1 id="menu-heading" className="flex items-center gap-2.5 text-2xl font-bold tracking-tight sm:text-3xl">
+   465→            <UtensilsCrossed className="h-6 w-6 text-primary" aria-hidden="true" /> {t("menu.heading")}
+   466→          </h1>
+   467→          <p className="mt-1 text-sm text-muted-foreground">
+   468→            {canWrite ? t("menu.subEditable") : t("menu.subReadOnly")}
+   469→          </p>
+   470→        </div>
+   471→        <div className="flex gap-2">
+   472→          <RefreshButton onClick={itemsData.refresh} loading={itemsData.refreshing} />
+   473→          {canWrite ? (
+   474→            <Button className="gap-2" onClick={openAddItem}>
+   475→              <Plus className="h-4 w-4" /> {t("menu.addItem")}
+   476→            </Button>
+   477→          ) : null}
+   478→        </div>
+   479→      </div>
+   480→
+   481→      {itemsError ? (
+   482→        <Alert variant="destructive">
+   483→          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+   484→            <span>{itemsError}</span>
+   485→            <Button variant="outline" size="sm" onClick={() => void itemsData.refresh()}>
+   486→              {t("common.tryAgain")}
+   487→            </Button>
+   488→          </AlertDescription>
+   489→        </Alert>
+   490→      ) : null}
+   491→
+   492→      {/* ── Section A: categories ─────────────────────────────────────────── */}
+   493→      <Card className="border-border/80 shadow-sm">
+   494→        <CardContent className="space-y-3 p-4 sm:p-6">
+   495→          <div className="flex flex-wrap items-center justify-between gap-2">
+   496→            <div>
+   497→              <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+   498→                {t("menu.categories")}
+   499→              </h2>
+   500→              <p className="mt-0.5 text-xs text-muted-foreground">{t("menu.categoriesSub")}</p>
+   501→            </div>
+   502→            {canWrite ? (
+   503→              <Button variant="outline" size="sm" className="gap-1.5 rounded-full" onClick={openAddCategory}>
+   504→                <Plus className="h-3.5 w-3.5" /> {t("menu.addCategory")}
+   505→              </Button>
+   506→            ) : null}
+   507→          </div>
+   508→
+   509→          {catError ? (
+   510→            <p className="text-sm text-destructive">{catError}</p>
+   511→          ) : cats.loading ? (
+   512→            <div className="flex flex-wrap gap-2">
+   513→              {Array.from({ length: 5 }).map((_, i) => (
+   514→                <Skeleton key={i} className="h-9 w-32 rounded-full" />
+   515→              ))}
+   516→            </div>
+   517→          ) : categories.length === 0 ? (
+   518→            <p className="text-sm text-muted-foreground">{t("menu.filterAllCategories")}</p>
+   519→          ) : (
+   520→            <ul className="flex flex-wrap gap-2" aria-label={t("menu.categories")}>
+   521→              {categories.map((c, i) => {
+   522→                const label = pick(c, "name");
+   523→                return (
+   524→                  <li
+   525→                    key={c.id}
+   526→                    className="flex items-center gap-0.5 rounded-full border bg-muted/40 py-1 ps-1.5 pe-1.5"
+   527→                  >
+   528→                    {canWrite ? (
+   529→                      <span className="flex flex-col">
+   530→                        <button
+   531→                          type="button"
+   532→                          onClick={() => void moveCategory(i, -1)}
+   533→                          disabled={i === 0}
+   534→                          aria-label={t("menu.moveUp")}
+   535→                          className="text-muted-foreground/70 hover:text-foreground disabled:opacity-30"
+   536→                        >
+   537→                          <ChevronUp className="h-3 w-3" />
+   538→                        </button>
+   539→                        <button
+   540→                          type="button"
+   541→                          onClick={() => void moveCategory(i, 1)}
+   542→                          disabled={i === categories.length - 1}
+   543→                          aria-label={t("menu.moveDown")}
+   544→                          className="text-muted-foreground/70 hover:text-foreground disabled:opacity-30"
+   545→                        >
+   546→                          <ChevronDown className="h-3 w-3" />
+   547→                        </button>
+   548→                      </span>
+   549→                    ) : null}
+   550→                    <span className="px-1.5 text-sm font-medium">{label}</span>
+   551→                    <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] tabular-nums">
+   552→                      {c.itemCount}
+   553→                    </Badge>
+   554→                    {canWrite ? (
+   555→                      <>
+   556→                        <button
+   557→                          type="button"
+   558→                          onClick={() => openEditCategory(c)}
+   559→                          aria-label={`${t("common.edit")} ${label}`}
+   560→                          className="rounded-full p-1 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground"
+   561→                        >
+   562→                          <Pencil className="h-3 w-3" />
+   563→                        </button>
+   564→                        <button
+   565→                          type="button"
+   566→                          onClick={() => setCatDeleting(c)}
+   567→                          aria-label={`${t("common.delete")} ${label}`}
+   568→                          className="rounded-full p-1 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+   569→                        >
+   570→                          <Trash2 className="h-3 w-3" />
+   571→                        </button>
+   572→                      </>
+   573→                    ) : null}
+   574→                  </li>
+   575→                );
+   576→              })}
+   577→            </ul>
+   578→          )}
+   579→        </CardContent>
+   580→      </Card>
+   581→
+   582→      {/* ── Section B: items ──────────────────────────────────────────────── */}
+   583→      <Card className="border-border/80 shadow-sm">
+   584→        <CardContent className="p-0">
+   585→          {/* filter toolbar */}
+   586→          <div className="flex flex-wrap items-center gap-2 border-b p-4">
+   587→            <div className="relative min-w-52 flex-1">
+   588→              <Search
+   589→                className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70"
+   590→                aria-hidden="true"
+   591→              />
+   592→              <Input
+   593→                value={query}
+   594→                onChange={(e) => setQuery(e.target.value)}
+   595→                placeholder={t("menu.searchPlaceholder")}
+   596→                aria-label={t("menu.searchAria")}
+   597→                className="ps-8"
+   598→              />
+   599→            </div>
+   600→            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+   601→              <SelectTrigger className="w-44" aria-label={t("menu.fieldCategory")}>
+   602→                <SelectValue />
+   603→              </SelectTrigger>
+   604→              <SelectContent>
+   605→                <SelectItem value="all">{t("menu.filterAllCategories")}</SelectItem>
+   606→                {categories.map((c) => (
+   607→                  <SelectItem key={c.id} value={c.id}>
+   608→                    {pick(c, "name")}
+   609→                  </SelectItem>
+   610→                ))}
+   611→                <SelectItem value="none">{t("menu.uncategorized")}</SelectItem>
+   612→              </SelectContent>
+   613→            </Select>
+   614→            <span className="ms-auto text-xs text-muted-foreground tabular-nums">
+   615→              {t("menu.itemsCount", { count: visibleItems.length })}
+   616→            </span>
+   617→          </div>
+   618→
+   619→          {itemsData.loading ? (
+   620→            <div className="space-y-3 p-6">
+   621→              {Array.from({ length: 5 }).map((_, i) => (
+   622→                <Skeleton key={i} className="h-12 w-full" />
+   623→              ))}
+   624→            </div>
+   625→          ) : items.length === 0 ? (
+   626→            <div className="flex flex-col items-center gap-3 py-16 text-center">
+   627→              <UtensilsCrossed className="h-10 w-10 text-muted-foreground/50" aria-hidden="true" />
+   628→              <p className="text-sm text-muted-foreground">{t("menu.empty")}</p>
+   629→              {canWrite ? (
+   630→                <Button variant="outline" size="sm" className="gap-1.5" onClick={openAddItem}>
+   631→                  <Plus className="h-3.5 w-3.5" /> {t("menu.addItem")}
+   632→                </Button>
+   633→              ) : null}
+   634→            </div>
+   635→          ) : visibleItems.length === 0 ? (
+   636→            <div className="flex flex-col items-center gap-3 py-16 text-center">
+   637→              <Search className="h-10 w-10 text-muted-foreground/50" aria-hidden="true" />
+   638→              <p className="text-sm text-muted-foreground">
+   639→                {t("menu.noItemsMatch", { query: query.trim() })}
+   640→              </p>
+   641→            </div>
+   642→          ) : (
+   643→            <div className="custom-scrollbar max-h-[65vh] overflow-auto">
+   644→              <table className="w-full min-w-160 text-sm">
+   645→                <thead className="sticky top-0 z-10 bg-card">
+   646→                  <tr className="border-b text-start text-xs uppercase tracking-wide text-muted-foreground">
+   647→                    <th className="px-4 py-3.5 text-start font-medium sm:ps-6">{t("menu.colItem")}</th>
+   648→                    <th className="px-4 py-3.5 text-start font-medium">{t("menu.fieldCategory")}</th>
+   649→                    <th className="px-4 py-3.5 text-end font-medium">{t("menu.colPrice")}</th>
+   650→                    <th className="px-4 py-3.5 text-center font-medium">{t("menu.colAvailable")}</th>
+   651→                    <th className="px-4 py-3.5 text-center font-medium">{t("menu.colStock")}</th>
+   652→                    {canWrite || canDelete ? (
+   653→                      <th className="px-4 py-3.5 text-end font-medium sm:pe-6">{t("common.actions")}</th>
+   654→                    ) : null}
+   655→                  </tr>
+   656→                </thead>
+   657→                <tbody>
+   658→                  {visibleItems.map((item) => {
+   659→                    const localized = pick(item, "name");
+   660→                    const category = item.categoryId ? categoryById.get(item.categoryId) : undefined;
+   661→                    const lowStock = item.trackStock && item.stockCount <= item.lowStockAt;
+   662→                    const soldOut = item.trackStock && item.stockCount <= 0;
+   663→                    const draft = priceDrafts[item.id];
+   664→                    return (
+   665→                      <tr key={item.id} className="border-b transition-colors last:border-0 hover:bg-muted/40">
+   666→                        <td className="px-4 py-3 sm:ps-6">
+   667→                          <div className="flex items-center gap-3">
+   668→                            <ItemThumb item={item} />
+   669→                            <div className="min-w-0">
+   670→                              <p
+   671→                                className={cn(
+   672→                                  "truncate font-medium",
+   673→                                  !item.available && "text-muted-foreground line-through"
+   674→                                )}
+   675→                              >
+   676→                                {localized}
+   677→                              </p>
+   678→                              {localized !== item.name ? (
+   679→                                <p className="truncate text-xs text-muted-foreground" dir="ltr">
+   680→                                  {item.name}
+   681→                                </p>
+   682→                              ) : null}
+   683→                            </div>
+   684→                          </div>
+   685→                        </td>
+   686→                        <td className="px-4 py-3">
+   687→                          <Badge variant="secondary" className="max-w-40 truncate">
+   688→                            {category ? pick(category, "name") : (item.categoryName ?? t("menu.uncategorized"))}
+   689→                          </Badge>
+   690→                        </td>
+   691→                        <td className="px-4 py-3 text-end">
+   692→                          {canWrite ? (
+   693→                            <Input
+   694→                              type="number"
+   695→                              step="0.01"
+   696→                              min="0.01"
+   697→                              inputMode="decimal"
+   698→                              dir="ltr"
+   699→                              value={draft ?? String(item.price)}
+   700→                              disabled={savingPriceId === item.id}
+   701→                              onChange={(e) =>
+   702→                                setPriceDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+   703→                              }
+   704→                              onBlur={(e) => void commitPrice(item, e.target.value)}
+   705→                              onKeyDown={(e) => {
+   706→                                if (e.key === "Enter") {
+   707→                                  e.preventDefault();
+   708→                                  (e.target as HTMLInputElement).blur();
+   709→                                }
+   710→                              }}
+   711→                              aria-label={`${t("menu.colPrice")} — ${localized}`}
+   712→                              className="h-8 w-24 text-end tabular-nums"
+   713→                            />
+   714→                          ) : (
+   715→                            <span className="font-medium tabular-nums" dir="ltr">
+   716→                              {item.price.toFixed(2)}
+   717→                            </span>
+   718→                          )}
+   719→                        </td>
+   720→                        <td className="px-4 py-3 text-center">
+   721→                          {canWrite ? (
+   722→                            <Switch
+   723→                              checked={item.available}
+   724→                              onCheckedChange={(v) => void toggleAvailable(item, v)}
+   725→                              aria-label={t("menu.toggleAria", { name: localized })}
+   726→                            />
+   727→                          ) : (
+   728→                            <Badge
+   729→                              variant="secondary"
+   730→                              className={cn(!item.available && "text-muted-foreground line-through")}
+   731→                            >
+   732→                              {item.available ? t("menu.fieldAvailable") : t("common.hidden")}
+   733→                            </Badge>
+   734→                          )}
+   735→                        </td>
+   736→                        <td className="px-4 py-3 text-center">
+   737→                          {item.trackStock ? (
+   738→                            <Badge
+   739→                              variant="outline"
+   740→                              className={cn(
+   741→                                "font-medium tabular-nums",
+   742→                                soldOut
+   743→                                  ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400"
+   744→                                  : lowStock
+   745→                                    ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+   746→                                    : "border-border bg-muted text-muted-foreground"
+   747→                              )}
+   748→                            >
+   749→                              {soldOut
+   750→                                ? t("menu.soldOut")
+   751→                                : lowStock
+   752→                                  ? `${t("menu.stockLeft", { count: item.stockCount })} · ${t("menu.lowStock")}`
+   753→                                  : t("menu.stockLeft", { count: item.stockCount })}
+   754→                            </Badge>
+   755→                          ) : (
+   756→                            <span className="text-muted-foreground/50" aria-hidden="true">
+   757→                              —
+   758→                            </span>
+   759→                          )}
+   760→                        </td>
+   761→                        {canWrite || canDelete ? (
+   762→                          <td className="px-4 py-3 sm:pe-6">
+   763→                            <div className="flex justify-end gap-1">
+   764→                              {canWrite ? (
+   765→                                <Button
+   766→                                  variant="ghost"
+   767→                                  size="icon"
+   768→                                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
+   769→                                  onClick={() => openEditItem(item)}
+   770→                                  aria-label={t("menu.editAria", { name: localized })}
+   771→                                >
+   772→                                  <Pencil className="h-4 w-4" />
+   773→                                </Button>
+   774→                              ) : null}
+   775→                              {canDelete ? (
+   776→                                <Button
+   777→                                  variant="ghost"
+   778→                                  size="icon"
+   779→                                  className="h-8 w-8 text-muted-foreground hover:text-destructive"
+   780→                                  onClick={() => setItemDeleting(item)}
+   781→                                  aria-label={t("menu.deleteAria", { name: localized })}
+   782→                                >
+   783→                                  <Trash2 className="h-4 w-4" />
+   784→                                </Button>
+   785→                              ) : null}
+   786→                            </div>
+   787→                          </td>
+   788→                        ) : null}
+   789→                      </tr>
+   790→                    );
+   791→                  })}
+   792→                </tbody>
+   793→              </table>
+   794→            </div>
+   795→          )}
+   796→        </CardContent>
+   797→      </Card>
+   798→
+   799→      {/* ── Category add/edit dialog ─────────────────────────────────────── */}
+   800→      <Dialog open={catDialog !== null} onOpenChange={(open) => !open && setCatDialog(null)}>
+   801→        <DialogContent className="sm:max-w-md">
+   802→          <DialogHeader>
+   803→            <DialogTitle>
+   804→              {catDialog === "edit" ? t("menu.editCategory") : t("menu.addCategory")}
+   805→            </DialogTitle>
+   806→            <DialogDescription>{t("menu.addCategoryDesc")}</DialogDescription>
+   807→          </DialogHeader>
+   808→          <form onSubmit={submitCategory} className="space-y-4">
+   809→            <div className="space-y-2">
+   810→              <Label htmlFor="cat-name-ar">{t("menu.nameAr")}</Label>
+   811→              <Input
+   812→                id="cat-name-ar"
+   813→                dir="rtl"
+   814→                value={catForm.nameAr}
+   815→                onChange={(e) => setCatForm((f) => ({ ...f, nameAr: e.target.value }))}
+   816→                maxLength={60}
+   817→              />
+   818→            </div>
+   819→            <div className="space-y-2">
+   820→              <Label htmlFor="cat-name-en">{t("menu.nameEn")}</Label>
+   821→              <Input
+   822→                id="cat-name-en"
+   823→                dir="ltr"
+   824→                placeholder="e.g. Espresso"
+   825→                value={catForm.name}
+   826→                onChange={(e) => setCatForm((f) => ({ ...f, name: e.target.value }))}
+   827→                maxLength={60}
+   828→                required
+   829→              />
+   830→            </div>
+   831→            <div className="space-y-2">
+   832→              <Label htmlFor="cat-name-fr">{t("menu.nameFr")}</Label>
+   833→              <Input
+   834→                id="cat-name-fr"
+   835→                dir="ltr"
+   836→                value={catForm.nameFr}
+   837→                onChange={(e) => setCatForm((f) => ({ ...f, nameFr: e.target.value }))}
+   838→                maxLength={60}
+   839→              />
+   840→            </div>
+   841→            <DialogFooter>
+   842→              <Button type="submit" disabled={catSubmitting} className="gap-2">
+   843→                {catSubmitting ? t("common.saving") : t("common.save")}
+   844→              </Button>
+   845→            </DialogFooter>
+   846→          </form>
+   847→        </DialogContent>
+   848→      </Dialog>
+   849→
+   850→      {/* ── Category delete confirm ──────────────────────────────────────── */}
+   851→      <AlertDialog open={Boolean(catDeleting)} onOpenChange={(open) => !open && setCatDeleting(null)}>
+   852→        <AlertDialogContent>
+   853→          <AlertDialogHeader>
+   854→            <AlertDialogTitle>
+   855→              {t("menu.deleteCategoryTitle", { name: catDeleting ? pick(catDeleting, "name") : "" })}
+   856→            </AlertDialogTitle>
+   857→            <AlertDialogDescription>
+   858→              {catDeleting && catDeleting.itemCount > 0
+   859→                ? t("menu.deleteCategoryInUse")
+   860→                : t("menu.deleteCategoryDesc")}
+   861→            </AlertDialogDescription>
+   862→          </AlertDialogHeader>
+   863→          <AlertDialogFooter>
+   864→            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+   865→            <AlertDialogAction
+   866→              onClick={() => void deleteCategory()}
+   867→              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+   868→            >
+   869→              {t("common.delete")}
+   870→            </AlertDialogAction>
+   871→          </AlertDialogFooter>
+   872→        </AlertDialogContent>
+   873→      </AlertDialog>
+   874→
+   875→      {/* ── Item create/edit dialog ──────────────────────────────────────── */}
+   876→      <Dialog open={itemDialogOpen} onOpenChange={setItemDialogOpen}>
+   877→        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+   878→          <DialogHeader>
+   879→            <DialogTitle>{editingItem ? t("menu.editItemTitle") : t("menu.addItem")}</DialogTitle>
+   880→            <DialogDescription>{t("menu.newItemDesc")}</DialogDescription>
+   881→          </DialogHeader>
+   882→          <form onSubmit={submitItem} className="space-y-4">
+   883→            {/* trilingual name/description — Arabic tab first */}
+   884→            <Tabs defaultValue="ar">
+   885→              <TabsList className="w-full">
+   886→                <TabsTrigger value="ar" className="flex-1">
+   887→                  {t("menu.tabArabic")}
+   888→                </TabsTrigger>
+   889→                <TabsTrigger value="en" className="flex-1">
+   890→                  {t("menu.tabEnglish")}
+   891→                </TabsTrigger>
+   892→                <TabsTrigger value="fr" className="flex-1">
+   893→                  {t("menu.tabFrench")}
+   894→                </TabsTrigger>
+   895→              </TabsList>
+   896→              <TabsContent value="ar" className="mt-3 space-y-3">
+   897→                <div className="space-y-2">
+   898→                  <Label htmlFor="item-name-ar">{t("menu.fieldName")}</Label>
+   899→                  <Input
+   900→                    id="item-name-ar"
+   901→                    dir="rtl"
+   902→                    value={itemForm.nameAr}
+   903→                    onChange={(e) => setItemForm((f) => ({ ...f, nameAr: e.target.value }))}
+   904→                    maxLength={60}
+   905→                  />
+   906→                </div>
+   907→                <div className="space-y-2">
+   908→                  <Label htmlFor="item-desc-ar">{t("menu.fieldDescriptionOptional")}</Label>
+   909→                  <Textarea
+   910→                    id="item-desc-ar"
+   911→                    dir="rtl"
+   912→                    rows={2}
+   913→                    value={itemForm.descriptionAr}
+   914→                    onChange={(e) => setItemForm((f) => ({ ...f, descriptionAr: e.target.value }))}
+   915→                    maxLength={300}
+   916→                  />
+   917→                </div>
+   918→              </TabsContent>
+   919→              <TabsContent value="en" className="mt-3 space-y-3">
+   920→                <div className="space-y-2">
+   921→                  <Label htmlFor="item-name-en">{t("menu.fieldName")}</Label>
+   922→                  <Input
+   923→                    id="item-name-en"
+   924→                    dir="ltr"
+   925→                    placeholder="e.g. Honey Oat Latte"
+   926→                    value={itemForm.name}
+   927→                    onChange={(e) => setItemForm((f) => ({ ...f, name: e.target.value }))}
+   928→                    maxLength={60}
+   929→                  />
+   930→                </div>
+   931→                <div className="space-y-2">
+   932→                  <Label htmlFor="item-desc-en">{t("menu.fieldDescriptionOptional")}</Label>
+   933→                  <Textarea
+   934→                    id="item-desc-en"
+   935→                    dir="ltr"
+   936→                    rows={2}
+   937→                    value={itemForm.description}
+   938→                    onChange={(e) => setItemForm((f) => ({ ...f, description: e.target.value }))}
+   939→                    maxLength={300}
+   940→                  />
+   941→                </div>
+   942→              </TabsContent>
+   943→              <TabsContent value="fr" className="mt-3 space-y-3">
+   944→                <div className="space-y-2">
+   945→                  <Label htmlFor="item-name-fr">{t("menu.fieldName")}</Label>
+   946→                  <Input
+   947→                    id="item-name-fr"
+   948→                    dir="ltr"
+   949→                    value={itemForm.nameFr}
+   950→                    onChange={(e) => setItemForm((f) => ({ ...f, nameFr: e.target.value }))}
+   951→                    maxLength={60}
+   952→                  />
+   953→                </div>
+   954→                <div className="space-y-2">
+   955→                  <Label htmlFor="item-desc-fr">{t("menu.fieldDescriptionOptional")}</Label>
+   956→                  <Textarea
+   957→                    id="item-desc-fr"
+   958→                    dir="ltr"
+   959→                    rows={2}
+   960→                    value={itemForm.descriptionFr}
+   961→                    onChange={(e) => setItemForm((f) => ({ ...f, descriptionFr: e.target.value }))}
+   962→                    maxLength={300}
+   963→                  />
+   964→                </div>
+   965→              </TabsContent>
+   966→            </Tabs>
+   967→
+   968→            {/* category + price */}
+   969→            <div className="grid gap-4 sm:grid-cols-2">
+   970→              <div className="space-y-2">
+   971→                <Label htmlFor="item-category">{t("menu.fieldCategory")}</Label>
+   972→                <Select
+   973→                  value={itemForm.categoryId}
+   974→                  onValueChange={(v) => setItemForm((f) => ({ ...f, categoryId: v }))}
+   975→                >
+   976→                  <SelectTrigger id="item-category">
+   977→                    <SelectValue />
+   978→                  </SelectTrigger>
+   979→                  <SelectContent>
+   980→                    <SelectItem value="none">{t("menu.uncategorized")}</SelectItem>
+   981→                    {categories.map((c) => (
+   982→                      <SelectItem key={c.id} value={c.id}>
+   983→                        {pick(c, "name")}
+   984→                      </SelectItem>
+   985→                    ))}
+   986→                  </SelectContent>
+   987→                </Select>
+   988→              </div>
+   989→              <div className="space-y-2">
+   990→                <Label htmlFor="item-price">{t("menu.fieldPrice")}</Label>
+   991→                <Input
+   992→                  id="item-price"
+   993→                  type="number"
+   994→                  step="0.01"
+   995→                  min="0.01"
+   996→                  max="10000"
+   997→                  inputMode="decimal"
+   998→                  dir="ltr"
+   999→                  placeholder="4.50"
+  1000→                  value={itemForm.price}
+  1001→                  onChange={(e) => setItemForm((f) => ({ ...f, price: e.target.value }))}
+  1002→                  required
+  1003→                />
+  1004→              </div>
+  1005→            </div>
+  1006→
+  1007→            {/* image: upload + URL fallback + live preview */}
+  1008→            <div className="space-y-2">
+  1009→              <Label>{t("menu.sectionImage")}</Label>
+  1010→              <div className="flex items-start gap-3">
+  1011→                <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted/60">
+  1012→                  {itemForm.imageUrl ? (
+  1013→                    <img
+  1014→                      src={itemForm.imageUrl}
+  1015→                      alt=""
+  1016→                      className="h-full w-full object-cover"
+  1017→                      onError={(e) => {
+  1018→                        (e.target as HTMLImageElement).style.display = "none";
+  1019→                      }}
+  1020→                    />
+  1021→                  ) : (
+  1022→                    <ImageOff className="h-5 w-5 text-muted-foreground/70" aria-hidden="true" />
+  1023→                  )}
+  1024→                </div>
+  1025→                <div className="min-w-0 flex-1 space-y-2">
+  1026→                  <input
+  1027→                    ref={fileInputRef}
+  1028→                    type="file"
+  1029→                    accept="image/png,image/jpeg,image/webp,image/gif"
+  1030→                    className="sr-only"
+  1031→                    onChange={(e) => {
+  1032→                      const file = e.target.files?.[0];
+  1033→                      if (file) void handleImageUpload(file);
+  1034→                    }}
+  1035→                  />
+  1036→                  <Button
+  1037→                    type="button"
+  1038→                    variant="outline"
+  1039→                    size="sm"
+  1040→                    className="gap-2"
+  1041→                    disabled={uploading}
+  1042→                    onClick={() => fileInputRef.current?.click()}
+  1043→                  >
+  1044→                    {uploading ? t("menu.uploading") : t("menu.uploadImage")}
+  1045→                  </Button>
+  1046→                  <Input
+  1047→                    dir="ltr"
+  1048→                    placeholder={t("menu.imageUrl")}
+  1049→                    value={itemForm.imageUrl}
+  1050→                    onChange={(e) => setItemForm((f) => ({ ...f, imageUrl: e.target.value }))}
+  1051→                    aria-label={t("menu.imageUrl")}
+  1052→                  />
+  1053→                  <p className="text-xs text-muted-foreground">{t("menu.uploadHint")}</p>
+  1054→                </div>
+  1055→              </div>
+  1056→            </div>
+  1057→
+  1058→            {/* availability */}
+  1059→            <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+  1060→              <div>
+  1061→                <Label htmlFor="item-available" className="text-sm font-medium">
+  1062→                  {t("menu.fieldAvailable")}
+  1063→                </Label>
+  1064→                <p className="text-xs text-muted-foreground">{t("menu.availableHint")}</p>
+  1065→              </div>
+  1066→              <Switch
+  1067→                id="item-available"
+  1068→                checked={itemForm.available}
+  1069→                onCheckedChange={(v) => setItemForm((f) => ({ ...f, available: v }))}
+  1070→              />
+  1071→            </div>
+  1072→
+  1073→            {/* stock tracking */}
+  1074→            <div className="space-y-3 rounded-lg border p-3">
+  1075→              <div className="flex items-center justify-between gap-4">
+  1076→                <div>
+  1077→                  <Label htmlFor="item-track-stock" className="text-sm font-medium">
+  1078→                    {t("menu.fieldTrackStock")}
+  1079→                  </Label>
+  1080→                  <p className="text-xs text-muted-foreground">{t("menu.trackStockHint")}</p>
+  1081→                </div>
+  1082→                <Switch
+  1083→                  id="item-track-stock"
+  1084→                  checked={itemForm.trackStock}
+  1085→                  onCheckedChange={(v) => setItemForm((f) => ({ ...f, trackStock: v }))}
+  1086→                />
+  1087→              </div>
+  1088→              {itemForm.trackStock ? (
+  1089→                <div className="grid grid-cols-2 gap-3">
+  1090→                  <div className="space-y-2">
+  1091→                    <Label htmlFor="item-stock-count">{t("menu.fieldStockCount")}</Label>
+  1092→                    <Input
+  1093→                      id="item-stock-count"
+  1094→                      type="number"
+  1095→                      min="0"
+  1096→                      step="1"
+  1097→                      dir="ltr"
+  1098→                      value={itemForm.stockCount}
+  1099→                      onChange={(e) => setItemForm((f) => ({ ...f, stockCount: e.target.value }))}
+  1100→                    />
+  1101→                  </div>
+  1102→                  <div className="space-y-2">
+  1103→                    <Label htmlFor="item-low-stock">{t("menu.fieldLowStockAt")}</Label>
+  1104→                    <Input
+  1105→                      id="item-low-stock"
+  1106→                      type="number"
+  1107→                      min="0"
+  1108→                      step="1"
+  1109→                      dir="ltr"
+  1110→                      value={itemForm.lowStockAt}
+  1111→                      onChange={(e) => setItemForm((f) => ({ ...f, lowStockAt: e.target.value }))}
+  1112→                    />
+  1113→                  </div>
+  1114→                </div>
+  1115→              ) : null}
+  1116→            </div>
+  1117→
+  1118→            <DialogFooter>
+  1119→              <Button type="button" variant="outline" onClick={() => setItemDialogOpen(false)}>
+  1120→                {t("common.cancel")}
+  1121→              </Button>
+  1122→              <Button type="submit" disabled={itemSubmitting || uploading} className="gap-2">
+  1123→                {itemSubmitting
+  1124→                  ? t("common.saving")
+  1125→                  : editingItem
+  1126→                    ? t("common.save")
+  1127→                    : t("menu.addItem")}
+  1128→              </Button>
+  1129→            </DialogFooter>
+  1130→          </form>
+  1131→        </DialogContent>
+  1132→      </Dialog>
+  1133→
+  1134→      {/* ── Item delete confirm ──────────────────────────────────────────── */}
+  1135→      <AlertDialog open={Boolean(itemDeleting)} onOpenChange={(open) => !open && setItemDeleting(null)}>
+  1136→        <AlertDialogContent>
+  1137→          <AlertDialogHeader>
+  1138→            <AlertDialogTitle>
+  1139→              {t("menu.deleteItemTitle", { name: itemDeleting ? pick(itemDeleting, "name") : "" })}
+  1140→            </AlertDialogTitle>
+  1141→            <AlertDialogDescription>{t("menu.deleteItemDesc")}</AlertDialogDescription>
+  1142→          </AlertDialogHeader>
+  1143→          <AlertDialogFooter>
+  1144→            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+  1145→            <AlertDialogAction
+  1146→              onClick={() => void deleteItem()}
+  1147→              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+  1148→            >
+  1149→              {t("common.delete")}
+  1150→            </AlertDialogAction>
+  1151→          </AlertDialogFooter>
+  1152→        </AlertDialogContent>
+  1153→      </AlertDialog>
+  1154→    </section>
+  1155→  );
+  1156→}
+  1157→

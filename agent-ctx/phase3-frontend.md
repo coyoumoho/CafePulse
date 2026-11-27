@@ -1,0 +1,41 @@
+# Phase 3 — Task 2-b FRONTEND Completion Report
+
+CafePulse multi-tenant cafe SaaS — analytics, financial reports, inventory/recipes
+and profit-margins views. Backend contract: see `phase3-backend.md` (parallel agent).
+
+## Components built
+
+### NEW files
+| File | Contents |
+|---|---|
+| `src/components/shared/range-picker.tsx` | Date-range selector (role=group, `range.presets`): Today / Last 7 / 30 / 90 / This-month preset buttons with active highlight (aria-pressed), collapsible custom mode with two native `<input type="date">` + Apply (disabled when from > to). Exports `todayStr()`, `addDaysStr(dateStr, days)`, `monthStartStr()` utils. RTL-safe, wraps on mobile, `print:hidden`. |
+| `src/components/dashboard/analytics-view.tsx` | KPI dashboard (`#/dashboard/analytics`), default range last 7 days. 7 StatCards (gross, net + hint, active + hint, AOV, tax, est. net profit + hint, low-stock with amber icon tone when > 0). MiniBarChart revenue trend (localized weekday labels, compact money) + 24-bar peak-hours chart (label every 3rd hour via `analytics.hourLabel`). Row 2: numbered top-sellers list, category-revenue DonutChart (warm 8-color palette, localized names, compact money legend via new `formatValue` prop), payment-methods table (localized CASH/CARD/MOBILE). Empty state `analytics.noData`, skeleton grid, destructive error alert. |
+| `src/components/dashboard/reports-view.tsx` | Financial reports (`#/dashboard/reports`), default range this month. Export toolbar (gated `reports:export`): Print/PDF (window.print) + 3 CSV downloads via temp `<a>` click on `/api/tenant/analytics/report/export?...&type=daily|items|payments`. 10 summary StatCards (incl. VAT card with `vatRate {rate}` sub). Daily breakdown table with total footer row (`custom-scrollbar max-h-96` + `print:max-h-none print:overflow-visible`), items table, payment totals table, categories table. Print-only header (CafePulse wordmark, `printTitle {name}`, `printRange {from,to}`, generatedAt) + print-only footer (`printFooter {date}`). |
+| `src/components/dashboard/inventory-view.tsx` | Inventory (`#/dashboard/inventory`), all roles see it, writes gated `inventory:write`. Amber low-stock Alert (count + names) / subtle healthy line. Ingredients table (localized + EN name, translated unit, unit cost, stock with red tone when low/negative, threshold, used-in, status badge, Restock/Adjust/Edit/Delete icon buttons hidden for STAFF). Add/Edit dialog (trilingual names, unit Select, unitCost/stock/threshold) → POST/PATCH `/api/tenant/inventory/ingredients[/${id}]`. Restock dialog → POST `/inventory/restock` `{ingredientId, qty, note}`; Adjust dialog → POST `/inventory/adjust` `{ingredientId, newQty, note}`; Delete AlertDialog → DELETE. Recipes card: grid of items (price, cost/serving, `noRecipe` badge) + recipe editor dialog (ingredient Select per line, qty/serving, live line cost, remove row, add line, direct-cost input with hint, live total cost/serving) → PUT `/api/tenant/inventory/recipes/${menuItemId}` `{lines, unitCost}`. Movements log table (relative time, localized ingredient via lookup, signed ±delta green/red LTR, reason badge RESTOCK/ORDER/ADJUSTMENT, note, actor). Toasts on every mutation; refreshes ingredients+movements (+recipes on delete/save). |
+| `src/components/dashboard/margins-view.tsx` | Profit & margins (`#/dashboard/margins`), default range last 30 days. 4 StatCards (revenue, cost, profit, avg margin %). Destructive loss warning + amber unconfigured warning Alerts. Best/worst margin highlight cards (top/bottom 5, costConfigured only, horizontal margin bars warm/red). Top-10 margin % MiniBarChart (`marginsChart`/`marginsAria`). Sortable items table (segmented control: Profit desc default / Margin % asc; cost shows muted `costNotSet` when unconfigured; margin/profit red when negative). Per-category table (localized name, items, sold, revenue, profit, avg margin %). |
+
+### EDITED files
+- `src/components/dashboard/dashboard-shell.tsx` — nav extended in order: Overview, Analytics (LineChart), Reports (FileBarChart), Margins (BadgePercent) [all gated `analytics:read`], Menu, Orders, Tables, Invoices, Inventory (Boxes, gated `inventory:read` = all roles), Settings, Team. New routes wired into the view switch. Print support: `print:hidden` on desktop aside + mobile header; `print:h-auto print:overflow-visible` on root div + main scroll container.
+- `src/app/page.tsx` — added `dashboard/analytics|reports|margins|inventory` to `DASHBOARD_VIEWS`.
+- `src/components/dashboard/orders-board.tsx` — settle AlertDialog now has a payment-method RadioGroup (CASH default / CARD / MOBILE, labelled cards, `orders.paymentMethod` group label); confirm sends `{action:"settle", paymentMethod}`. PAID rows with a paymentMethod show muted `orders.paidWith {method}` (localized, unknown → raw). Reset to CASH each time the dialog opens.
+- `src/components/shared/charts.tsx` — DonutChart: additive optional `formatValue?: (v:number)=>string` for legend values (backward compatible; legend value now `tabular-nums dir=ltr`). Needed for money donuts.
+- `src/lib/api.ts` — added `apiPut()` (recipes endpoint uses PUT; same silent-refresh wrapper as the other verbs).
+- `src/lib/i18n/translations.ts` — 5 keys added to ALL THREE dictionaries (ar/en/fr), in the Phase 3 sections: `inventory.nameRequired`, `inventory.costInvalid` (ingredient form validation), `margins.colItems`, `margins.itemsTitle`. (4 keys, all verified missing before adding; no existing keys touched.)
+
+## Verification
+
+- **tsc**: `bunx tsc --noEmit` → ZERO errors in `src/components/**`, `src/app/page.tsx`, `src/lib/api.ts`, `src/lib/i18n/**`. (Pre-existing/parallel-agent errors remain in `src/app/api/tenant/staff/[id]/route.ts` + `src/lib/rbac.ts` + examples/ + skills/ — not frontend files.)
+- **lint**: `bun run lint` → exit 0, no warnings.
+- **dev.log**: no compile/runtime errors for any new component; only expected 200s (and deliberate 403s from STAFF RBAC tests).
+- **Live-tested against the live backend** (backend agent's endpoints were up):
+  - OWNER (maya@brewhouse.demo): all 4 views render with real data in Arabic RTL + English LTR (language switch). Range presets + custom range refetch verified (subtitle/URL change). Margins sort toggle verified (profit desc ↔ margin % asc). Recipe dialog live cost math verified (36g espresso = 5.40 + 3.00 milk = 8.40 MAD). Settled order #1025 with CARD via the settle dialog → row shows PAID + "مدفوع (بطاقة بنكية)" and status COMPLETED. CSV export click: 200 + `Content-Disposition: attachment`, page does NOT navigate away. Print PDF (`agent-browser pdf`): sidebar/header hidden, print-only header + footer present in output text.
+  - STAFF (kitchen@brewhouse-coffee-lab.demo): nav hides Analytics/Reports/Margins/Settings/Team; inventory shows NO write controls (0 add/restock/adjust/edit/delete/recipe buttons); API confirmed 403 on analytics + inventory writes, 200 on inventory reads.
+  - Mobile 375px: `document.documentElement.scrollWidth === clientWidth` on all four views (no horizontal page overflow; tables scroll in their own containers).
+  - Visual QA (VLM) on RTL/mobile screenshots: PASS (KPI cards, charts, donut+legend, tables clean; the only flagged items were the dev-only Next.js overlay bubble and standard multi-line table cell wrapping — polished payment-method cells to `whitespace-nowrap`).
+
+## Deviations / notes
+- `apiPut` added to `src/lib/api.ts` (client helper — not in the off-limits list) because the recipe save contract is PUT and no PUT helper existed.
+- Reports export toolbar additionally gated client-side by `can(role, "reports:export")` (spec hard rule "never show management controls to roles that lack the permission"; prevents a STAFF manually visiting `#/dashboard/reports` from navigating to a 403 JSON via the anchor download).
+- DonutChart legend gained an optional `formatValue` prop (additive, used by no other caller) so money donuts show localized currency instead of raw decimals.
+- Empty tables / no-data states reuse the generic `analytics.noData` string (no per-view empty keys existed; avoided unnecessary dictionary additions).
+- 4 translation keys added (listed above) — all three dictionaries kept in sync, Phase 3 sections, existing style.

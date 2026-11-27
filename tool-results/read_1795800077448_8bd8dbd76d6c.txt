@@ -1,0 +1,1130 @@
+     1→"use client";
+     2→
+     3→// Customer digital menu — the ONLY face a guest sees after scanning a table QR
+     4→// (deterministic `/?cafe=<slug>&table=<N>` or legacy hash route `menu/<qrToken>`).
+     5→// Completely isolated from the staff app: zero administrative controls.
+     6→// Guests may still switch language and theme (readability), which is allowed.
+     7→//
+     8→// SESSION-BOUND CART: the shopping cart is NOT localStorage — it lives in the
+     9→// database, bound to THIS table's order session (/api/public/session). Every
+    10→// device scanning the same table QR reads and mutates the SAME cart rows, a
+    11→// reload resumes it, and the guest's orders are tracked live from the session
+    12→// (all orders of this sitting, not just the last one).
+    13→
+    14→import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+    15→import {
+    16→  Check,
+    17→  ChefHat,
+    18→  Coffee,
+    19→  Loader2,
+    20→  MapPin,
+    21→  Minus,
+    22→  Phone,
+    23→  Plus,
+    24→  QrCode,
+    25→  ReceiptText,
+    26→  SearchX,
+    27→  ShoppingBag,
+    28→  Trash2,
+    29→  UtensilsCrossed,
+    30→  WifiOff,
+    31→} from "lucide-react";
+    32→import { toast } from "sonner";
+    33→import { Badge } from "@/components/ui/badge";
+    34→import { Button } from "@/components/ui/button";
+    35→import { Card, CardContent } from "@/components/ui/card";
+    36→import { Input } from "@/components/ui/input";
+    37→import { Separator } from "@/components/ui/separator";
+    38→import {
+    39→  Sheet,
+    40→  SheetContent,
+    41→  SheetDescription,
+    42→  SheetHeader,
+    43→  SheetTitle,
+    44→} from "@/components/ui/sheet";
+    45→import { Skeleton } from "@/components/ui/skeleton";
+    46→import { LanguageSwitcher } from "@/components/shared/language-switcher";
+    47→import { ThemeToggle } from "@/components/shared/theme-toggle";
+    48→import { useI18n } from "@/lib/i18n";
+    49→import { formatMoney, formatNumber, formatRelative } from "@/lib/format";
+    50→import { cn } from "@/lib/utils";
+    51→import type {
+    52→  OrderDTO,
+    53→  OrderStatus,
+    54→  PublicCartLine,
+    55→  PublicMenuResponse,
+    56→  PublicMenuItem,
+    57→  PublicSessionResponse,
+    58→} from "@/lib/types";
+    59→
+    60→/* ------------------------------ constants ------------------------------ */
+    61→
+    62→/** The public order API accepts 1–20 units per line. */
+    63→const MAX_QTY = 20;
+    64→/** Customer tracker steps in kitchen progression order. */
+    65→const TRACKER_STEPS: OrderStatus[] = ["PENDING", "PREPARING", "READY", "COMPLETED"];
+    66→const ACTIVE_STATUSES: OrderStatus[] = ["PENDING", "PREPARING", "READY"];
+    67→/** Session refresh cadence (shared cart + order statuses). */
+    68→const POLL_MS = 8000;
+    69→
+    70→type ErrorKind = "notfound" | "suspended" | "network";
+    71→
+    72→const round2 = (value: number): number => Math.round(value * 100) / 100;
+    73→
+    74→/* ------------------------------ component ------------------------------ */
+    75→
+    76→export interface CustomerMenuViewProps {
+    77→  /** Deterministic QR target: tenant slug (`?cafe=<slug>`). */
+    78→  cafe?: string;
+    79→  /** Deterministic QR target: table number (`&table=<N>`). */
+    80→  table?: number;
+    81→  /** Legacy table QR token (pre-deterministic printed codes). */
+    82→  token?: string;
+    83→}
+    84→
+    85→export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) {
+    86→  const { t, lang, pick, isRTL } = useI18n();
+    87→
+    88→  // The deterministic (cafe, table) pair from the new QR codes takes
+    89→  // precedence; the legacy token is the fallback. Both resolve to ONE table
+    90→  // row server-side — the row the session, cart and orders are bound to.
+    91→  const hasPair = Boolean(cafe && typeof table === "number");
+    92→  const menuEndpoint = hasPair
+    93→    ? `/api/public/menu?cafe=${encodeURIComponent(cafe!)}&table=${table}`
+    94→    : `/api/public/menu/${encodeURIComponent(token ?? "")}`;
+    95→  const sessionEndpoint = hasPair
+    96→    ? `/api/public/session?cafe=${encodeURIComponent(cafe!)}&table=${table}`
+    97→    : `/api/public/session?token=${encodeURIComponent(token ?? "")}`;
+    98→  const tableRef = useMemo(
+    99→    () => (hasPair ? { cafe: cafe!, table: table! } : { qrToken: token ?? "" }),
+   100→    [hasPair, cafe, table, token]
+   101→  );
+   102→
+   103→  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+   104→  const [errorKind, setErrorKind] = useState<ErrorKind>("network");
+   105→  const [menu, setMenu] = useState<PublicMenuResponse | null>(null);
+   106→
+   107→  /* -- the table's DB-persisted order session (shared cart + orders) -- */
+   108→  const [sessionData, setSessionData] = useState<PublicSessionResponse | null>(null);
+   109→  const [cartOpen, setCartOpen] = useState(false);
+   110→  const [placing, setPlacing] = useState(false);
+   111→  const [mutating, setMutating] = useState(false);
+   112→  /** Order number of the checkout confirmation (dismissed by "order more"). */
+   113→  const [justPlaced, setJustPlaced] = useState<OrderDTO | null>(null);
+   114→  /** "menu" (browsing) | "orders" (order status list). */
+   115→  const [view, setView] = useState<"menu" | "orders">("menu");
+   116→  /** True while a notes input is focused — pauses polling so typing is never clobbered. */
+   117→  const notesEditing = useRef(false);
+   118→
+   119→  const [activeCat, setActiveCat] = useState<string | null>(null);
+   120→  const chipRefs = useRef(new Map<string, HTMLButtonElement>());
+   121→
+   122→  /* -- load the public menu -- */
+   123→  useEffect(() => {
+   124→    let cancelled = false;
+   125→    void (async () => {
+   126→      try {
+   127→        const res = await fetch(menuEndpoint);
+   128→        if (cancelled) return;
+   129→        if (res.status === 404) {
+   130→          setErrorKind("notfound");
+   131→          setPhase("error");
+   132→          return;
+   133→        }
+   134→        if (res.status === 410) {
+   135→          setErrorKind("suspended");
+   136→          setPhase("error");
+   137→          return;
+   138→        }
+   139→        if (!res.ok) {
+   140→          setErrorKind("network");
+   141→          setPhase("error");
+   142→          return;
+   143→        }
+   144→        const data = (await res.json()) as PublicMenuResponse;
+   145→        if (cancelled) return;
+   146→        setMenu(data);
+   147→        setPhase("ready");
+   148→        setActiveCat(data.categories[0]?.id ?? null);
+   149→      } catch {
+   150→        if (!cancelled) {
+   151→          setErrorKind("network");
+   152→          setPhase("error");
+   153→        }
+   154→      }
+   155→    })();
+   156→    return () => {
+   157→      cancelled = true;
+   158→    };
+   159→  }, [menuEndpoint]);
+   160→
+   161→  /* -- session (shared cart + this sitting's orders) -- */
+   162→
+   163→  const refreshSession = useCallback(async (): Promise<PublicSessionResponse | null> => {
+   164→    try {
+   165→      const res = await fetch(sessionEndpoint);
+   166→      if (!res.ok) return null; // keep the last known state on transient errors
+   167→      const data = (await res.json()) as PublicSessionResponse;
+   168→      setSessionData(data);
+   169→      return data;
+   170→    } catch {
+   171→      return null;
+   172→    }
+   173→  }, [sessionEndpoint]);
+   174→
+   175→  // Initial load + polling: keeps the shared cart and every order status live
+   176→  // across ALL devices at this table (the DB is the source of truth).
+   177→  useEffect(() => {
+   178→    if (phase !== "ready") return;
+   179→    void refreshSession();
+   180→    const id = window.setInterval(() => {
+   181→      if (document.hidden || notesEditing.current) return;
+   182→      void refreshSession();
+   183→    }, POLL_MS);
+   184→    return () => window.clearInterval(id);
+   185→  }, [phase, refreshSession]);
+   186→
+   187→  /* -- derived menu lookups -- */
+   188→  const itemsById = useMemo(() => {
+   189→    const map = new Map<string, PublicMenuItem>();
+   190→    if (menu) {
+   191→      for (const category of menu.categories) {
+   192→        for (const item of category.items) map.set(item.id, item);
+   193→      }
+   194→    }
+   195→    return map;
+   196→  }, [menu]);
+   197→
+   198→  const currency = menu?.tenant.currency ?? "USD";
+   199→  const taxRate = menu?.tenant.taxRate ?? 0;
+   200→
+   201→  const cart = sessionData?.cart ?? [];
+   202→  const sessionOrders = sessionData?.orders ?? [];
+   203→  const count = cart.reduce((sum, line) => sum + line.qty, 0);
+   204→  const subtotal = round2(cart.reduce((sum, line) => sum + line.price * line.qty, 0));
+   205→  const taxAmount = round2((subtotal * taxRate) / 100);
+   206→  const total = round2(subtotal + taxAmount);
+   207→  const hasActiveOrders = sessionOrders.some((o) => ACTIVE_STATUSES.includes(o.status));
+   208→
+   209→  /* -- cart mutations (optimistic UI, DB reconciled) -- */
+   210→
+   211→  function capForLine(line: PublicCartLine): number {
+   212→    return line.stockLeft !== null ? Math.min(line.stockLeft, MAX_QTY) : MAX_QTY;
+   213→  }
+   214→
+   215→  function capForItem(item: PublicMenuItem): number {
+   216→    return item.stockLeft !== null ? Math.min(item.stockLeft, MAX_QTY) : MAX_QTY;
+   217→  }
+   218→
+   219→  /** Sends a cart mutation to the session endpoint and reconciles from the DB. */
+   220→  async function sendCartMutation(
+   221→    method: "POST" | "PATCH" | "DELETE",
+   222→    payload: Record<string, unknown>
+   223→  ): Promise<boolean> {
+   224→    setMutating(true);
+   225→    try {
+   226→      const res = await fetch("/api/public/session", {
+   227→        method,
+   228→        headers: { "Content-Type": "application/json" },
+   229→        body: JSON.stringify({ ...tableRef, ...payload }),
+   230→      });
+   231→      if (res.ok) {
+   232→        const data = (await res.json()) as PublicSessionResponse;
+   233→        setSessionData(data);
+   234→        return true;
+   235→      }
+   236→      if (res.status === 409) {
+   237→        const data = (await res.json().catch(() => null)) as { soldOut?: string[] } | null;
+   238→        toast.warning(t("customer.soldOutToastTitle"), {
+   239→          description: data?.soldOut?.join(" · "),
+   240→        });
+   241→      } else {
+   242→        toast.error(t("customer.cartUpdateFailed"));
+   243→      }
+   244→      await refreshSession();
+   245→      return false;
+   246→    } catch {
+   247→      toast.error(t("customer.cartUpdateFailed"));
+   248→      return false;
+   249→    } finally {
+   250→      setMutating(false);
+   251→    }
+   252→  }
+   253→
+   254→  function addToCart(item: PublicMenuItem) {
+   255→    const existing = cart.find((line) => line.menuItemId === item.id);
+   256→    const atCap = existing ? existing.qty >= capForItem(item) : false;
+   257→    if (atCap) return;
+   258→    // Optimistic: the line appears instantly, the server payload reconciles.
+   259→    setSessionData((prev) =>
+   260→      prev
+   261→        ? {
+   262→            ...prev,
+   263→            cart: existing
+   264→              ? prev.cart.map((line) =>
+   265→                  line.menuItemId === item.id
+   266→                    ? { ...line, qty: Math.min(line.qty + 1, capForItem(item)) }
+   267→                    : line
+   268→                )
+   269→              : [
+   270→                  ...prev.cart,
+   271→                  {
+   272→                    id: `pending-${item.id}`,
+   273→                    menuItemId: item.id,
+   274→                    name: item.name,
+   275→                    nameAr: item.nameAr,
+   276→                    nameFr: item.nameFr,
+   277→                    imageUrl: item.imageUrl,
+   278→                    price: item.price,
+   279→                    qty: 1,
+   280→                    notes: null,
+   281→                    stockLeft: item.stockLeft,
+   282→                  } satisfies PublicCartLine,
+   283→                ],
+   284→          }
+   285→        : prev
+   286→    );
+   287→    toast.success(t("customer.addedToast", { name: pick(item, "name") }));
+   288→    void sendCartMutation("POST", { menuItemId: item.id, qty: 1 });
+   289→  }
+   290→
+   291→  function changeQty(line: PublicCartLine, delta: number) {
+   292→    const nextQty = line.qty + delta;
+   293→    if (nextQty < 1) {
+   294→      removeLine(line);
+   295→      return;
+   296→    }
+   297→    if (line.qty >= capForLine(line) && delta > 0) return;
+   298→    setSessionData((prev) =>
+   299→      prev
+   300→        ? {
+   301→            ...prev,
+   302→            cart: prev.cart.map((l) =>
+   303→              l.id === line.id ? { ...l, qty: Math.min(nextQty, capForLine(l)) } : l
+   304→            ),
+   305→          }
+   306→        : prev
+   307→    );
+   308→    void sendCartMutation("PATCH", { lineId: line.id, qty: nextQty });
+   309→  }
+   310→
+   311→  function removeLine(line: PublicCartLine) {
+   312→    setSessionData((prev) =>
+   313→      prev ? { ...prev, cart: prev.cart.filter((l) => l.id !== line.id) } : prev
+   314→    );
+   315→    void sendCartMutation("DELETE", { lineId: line.id });
+   316→  }
+   317→
+   318→  function changeNotes(line: PublicCartLine, notes: string) {
+   319→    // Local typing only — persisted on blur (see commitNotes).
+   320→    setSessionData((prev) =>
+   321→      prev
+   322→        ? { ...prev, cart: prev.cart.map((l) => (l.id === line.id ? { ...l, notes } : l)) }
+   323→        : prev
+   324→    );
+   325→  }
+   326→
+   327→  function commitNotes(line: PublicCartLine) {
+   328→    notesEditing.current = false;
+   329→    void sendCartMutation("PATCH", {
+   330→      lineId: line.id,
+   331→      qty: line.qty,
+   332→      notes: line.notes ?? "",
+   333→    });
+   334→  }
+   335→
+   336→  /* -- place order: the DB cart becomes the order (checkout) -- */
+   337→
+   338→  async function placeOrder() {
+   339→    if (placing || cart.length === 0) return;
+   340→    setPlacing(true);
+   341→    try {
+   342→      const res = await fetch("/api/public/orders", {
+   343→        method: "POST",
+   344→        headers: { "Content-Type": "application/json" },
+   345→        body: JSON.stringify({ ...tableRef, checkout: true }),
+   346→      });
+   347→      if (res.status === 409) {
+   348→        const data = (await res.json().catch(() => null)) as { soldOut?: string[] } | null;
+   349→        if (data?.soldOut?.length) {
+   350→          toast.warning(t("customer.soldOutToastTitle"), { description: data.soldOut.join(" · ") });
+   351→        } else {
+   352→          toast.error(t("customer.orderFailed"));
+   353→        }
+   354→        await refreshSession();
+   355→        return;
+   356→      }
+   357→      if (res.status === 429) {
+   358→        toast.error(t("customer.rateLimited"));
+   359→        return;
+   360→      }
+   361→      if (!res.ok) {
+   362→        toast.error(t("customer.orderFailed"));
+   363→        await refreshSession();
+   364→        return;
+   365→      }
+   366→      const data = (await res.json()) as { order: OrderDTO };
+   367→      setJustPlaced(data.order);
+   368→      setCartOpen(false);
+   369→      setView("orders");
+   370→      window.scrollTo({ top: 0, behavior: "smooth" });
+   371→      await refreshSession();
+   372→    } catch {
+   373→      toast.error(t("customer.orderFailed"));
+   374→    } finally {
+   375→      setPlacing(false);
+   376→    }
+   377→  }
+   378→
+   379→  /* -- category chips: auto-scroll the active chip into view -- */
+   380→  useEffect(() => {
+   381→    if (!activeCat) return;
+   382→    chipRefs.current.get(activeCat)?.scrollIntoView({
+   383→      inline: "center",
+   384→      block: "nearest",
+   385→      behavior: "smooth",
+   386→    });
+   387→  }, [activeCat]);
+   388→
+   389→  /* -- scroll-spy: highlight the section currently in view -- */
+   390→  useEffect(() => {
+   391→    if (phase !== "ready" || !menu || view !== "menu") return;
+   392→    const sections = menu.categories
+   393→      .map((category) => document.getElementById(`cat-${category.id}`))
+   394→      .filter((el): el is HTMLElement => el !== null);
+   395→    if (sections.length === 0) return;
+   396→    const observer = new IntersectionObserver(
+   397→      (entries) => {
+   398→        for (const entry of entries) {
+   399→          if (entry.isIntersecting) setActiveCat(entry.target.id.replace(/^cat-/, ""));
+   400→        }
+   401→      },
+   402→      { rootMargin: "-15% 0px -65% 0px", threshold: 0 }
+   403→    );
+   404→    for (const section of sections) observer.observe(section);
+   405→    return () => observer.disconnect();
+   406→  }, [phase, menu, view]);
+   407→
+   408→  function scrollToCategory(categoryId: string) {
+   409→    setActiveCat(categoryId);
+   410→    document
+   411→      .getElementById(`cat-${categoryId}`)
+   412→      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+   413→  }
+   414→
+   415→  /* ------------------------------ render ------------------------------ */
+   416→
+   417→  if (phase === "loading") {
+   418→    return (
+   419→      <div className="min-h-screen bg-background">
+   420→        <div className="mx-auto max-w-5xl space-y-6 px-4 py-6">
+   421→          <div className="flex items-center justify-between gap-4">
+   422→            <div className="flex items-center gap-3">
+   423→              <Skeleton className="size-12 rounded-2xl" />
+   424→              <div className="space-y-2">
+   425→                <Skeleton className="h-6 w-44" />
+   426→                <Skeleton className="h-5 w-24" />
+   427→              </div>
+   428→            </div>
+   429→            <div className="flex gap-2">
+   430→              <Skeleton className="size-9 rounded-md" />
+   431→              <Skeleton className="size-9 rounded-md" />
+   432→            </div>
+   433→          </div>
+   434→          <div className="flex gap-2 overflow-hidden">
+   435→            {Array.from({ length: 4 }).map((_, i) => (
+   436→              <Skeleton key={i} className="h-9 w-24 shrink-0 rounded-full" />
+   437→            ))}
+   438→          </div>
+   439→          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+   440→            {Array.from({ length: 6 }).map((_, i) => (
+   441→              <Card key={i} className="overflow-hidden rounded-xl">
+   442→                <Skeleton className="aspect-video w-full rounded-none" />
+   443→                <CardContent className="space-y-3 p-4">
+   444→                  <Skeleton className="h-5 w-2/3" />
+   445→                  <Skeleton className="h-4 w-full" />
+   446→                  <Skeleton className="h-4 w-1/2" />
+   447→                </CardContent>
+   448→              </Card>
+   449→            ))}
+   450→          </div>
+   451→        </div>
+   452→        <span className="sr-only">{t("customer.loadingMenu")}</span>
+   453→      </div>
+   454→    );
+   455→  }
+   456→
+   457→  if (phase === "error" || !menu) {
+   458→    const notFound = errorKind === "notfound";
+   459→    const suspended = errorKind === "suspended";
+   460→    const Icon = notFound ? SearchX : suspended ? Coffee : WifiOff;
+   461→    return (
+   462→      <div className="flex min-h-screen flex-col items-center justify-center bg-background px-4 text-center">
+   463→        <div className="flex size-16 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+   464→          <Icon className="h-8 w-8" aria-hidden="true" />
+   465→        </div>
+   466→        <h1 className="mt-5 text-xl font-bold sm:text-2xl">
+   467→          {notFound
+   468→            ? t("customer.tableNotFound")
+   469→            : suspended
+   470→              ? t("customer.cafeUnavailable")
+   471→              : t("customer.loadError")}
+   472→        </h1>
+   473→        {(notFound || suspended) && (
+   474→          <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
+   475→            {notFound ? t("customer.tableNotFoundDesc") : t("customer.cafeUnavailableDesc")}
+   476→          </p>
+   477→        )}
+   478→        {notFound ? (
+   479→          <QrCode className="mt-6 h-10 w-10 text-muted-foreground/40" aria-hidden="true" />
+   480→        ) : null}
+   481→      </div>
+   482→    );
+   483→  }
+   484→
+   485→  const { tenant, table: tableInfo } = menu;
+   486→
+   487→  return (
+   488→    <div className="flex min-h-screen flex-col bg-background">
+   489→      {/* ── Café header (guests may switch language + theme — allowed) ─────── */}
+   490→      <header className="border-b bg-gradient-to-b from-primary/10 via-primary/5 to-transparent">
+   491→        <div className="mx-auto w-full max-w-5xl px-4 pb-5 pt-5 sm:pt-7">
+   492→          <div className="flex items-start justify-between gap-3">
+   493→            <div className="flex min-w-0 items-center gap-3">
+   494→              <div className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-md">
+   495→                <Coffee className="h-6 w-6" aria-hidden="true" />
+   496→              </div>
+   497→              <div className="min-w-0">
+   498→                <h1 className="truncate text-2xl font-extrabold tracking-tight sm:text-3xl">
+   499→                  {tenant.name}
+   500→                </h1>
+   501→                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+   502→                  <Badge className="gap-1.5 bg-primary/15 text-primary hover:bg-primary/15">
+   503→                    {t("common.tableN", { number: tableInfo.number })}
+   504→                  </Badge>
+   505→                  {tableInfo.label ? (
+   506→                    <span className="text-xs text-muted-foreground">{tableInfo.label}</span>
+   507→                  ) : null}
+   508→                  <span className="text-xs text-muted-foreground">
+   509→                    {t("customer.seatsUnit", { number: tableInfo.seats })}
+   510→                  </span>
+   511→                </div>
+   512→              </div>
+   513→            </div>
+   514→            <div className="flex shrink-0 items-center gap-2">
+   515→              <LanguageSwitcher buttonVariant="outline" />
+   516→              <ThemeToggle variant="outline" />
+   517→            </div>
+   518→          </div>
+   519→          {tenant.address || tenant.phone ? (
+   520→            <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+   521→              {tenant.address ? (
+   522→                <span className="inline-flex items-center gap-1.5">
+   523→                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+   524→                  {tenant.address}
+   525→                </span>
+   526→              ) : null}
+   527→              {tenant.phone ? (
+   528→                <span className="inline-flex items-center gap-1.5">
+   529→                  <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+   530→                  <span dir="ltr">{tenant.phone}</span>
+   531→                </span>
+   532→              ) : null}
+   533→            </p>
+   534→          ) : null}
+   535→        </div>
+   536→      </header>
+   537→
+   538→      <main className="mx-auto w-full max-w-5xl flex-1 px-4">
+   539→        {view === "orders" ? (
+   540→          /* ── Order status: every order of this table's sitting ─────────── */
+   541→          <section
+   542→            aria-live="polite"
+   543→            className="mx-auto max-w-lg animate-in fade-in-95 slide-in-from-bottom-4 space-y-5 py-8 duration-500"
+   544→          >
+   545→            {justPlaced ? (
+   546→              <div className="space-y-2 text-center">
+   547→                <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+   548→                  <Check className="h-8 w-8" strokeWidth={2.5} aria-hidden="true" />
+   549→                </div>
+   550→                <h2 className="text-xl font-bold sm:text-2xl">
+   551→                  {t("customer.orderPlacedTitle")}
+   552→                </h2>
+   553→                <p className="text-3xl font-extrabold tracking-tight text-primary tabular-nums sm:text-4xl">
+   554→                  {t("customer.orderN", { number: justPlaced.orderNumber })}
+   555→                </p>
+   556→                <p className="mx-auto max-w-sm text-sm leading-relaxed text-muted-foreground">
+   557→                  {t("customer.orderPlacedDesc")}
+   558→                </p>
+   559→              </div>
+   560→            ) : (
+   561→              <div className="flex items-center gap-2.5 pt-1">
+   562→                <ChefHat className="h-6 w-6 text-primary" aria-hidden="true" />
+   563→                <h2 className="text-xl font-bold tracking-tight sm:text-2xl">
+   564→                  {t("customer.ordersThisVisit")}
+   565→                </h2>
+   566→              </div>
+   567→            )}
+   568→
+   569→            <div className="custom-scrollbar max-h-[62vh] space-y-3 overflow-y-auto pe-1">
+   570→              {sessionOrders.map((order) => (
+   571→                <OrderStatusCard key={order.id} order={order} currency={currency} />
+   572→              ))}
+   573→            </div>
+   574→
+   575→            <Button
+   576→              variant="outline"
+   577→              size="lg"
+   578→              className="h-12 w-full gap-2 rounded-full px-6 text-base font-semibold"
+   579→              onClick={() => {
+   580→                setJustPlaced(null);
+   581→                setView("menu");
+   582→              }}
+   583→            >
+   584→              <Plus className="h-4 w-4" aria-hidden="true" />
+   585→              {t("customer.startNewOrder")}
+   586→            </Button>
+   587→          </section>
+   588→        ) : (
+   589→          /* ── Menu browser ───────────────────────────────────────────────── */
+   590→          <>
+   591→            {/* Compact banner: orders already placed at this table */}
+   592→            {sessionOrders.length > 0 ? (
+   593→              <button
+   594→                type="button"
+   595→                onClick={() => {
+   596→                  setJustPlaced(null);
+   597→                  setView("orders");
+   598→                }}
+   599→                className="mt-4 flex w-full items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/5 px-4 py-3 text-start shadow-sm transition-colors hover:bg-primary/10"
+   600→              >
+   601→                <span className="flex min-w-0 items-center gap-2.5 text-sm font-semibold">
+   602→                  <ReceiptText className="h-4.5 w-4.5 shrink-0 text-primary" aria-hidden="true" />
+   603→                  <span className="truncate">
+   604→                    {t("customer.ordersThisVisit")} ·{" "}
+   605→                    <span className="tabular-nums">{sessionOrders.length}</span>
+   606→                  </span>
+   607→                </span>
+   608→                <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-primary">
+   609→                  {hasActiveOrders ? (
+   610→                    <span className="h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden="true" />
+   611→                  ) : null}
+   612→                  {t("customer.viewStatus")}
+   613→                </span>
+   614→              </button>
+   615→            ) : null}
+   616→
+   617→            <nav
+   618→              aria-label={t("customer.ourMenu")}
+   619→              className="sticky top-0 z-30 -mx-4 mt-4 border-b bg-background/90 px-4 py-2.5 backdrop-blur"
+   620→            >
+   621→              <div className="custom-scrollbar flex gap-2 overflow-x-auto pb-1">
+   622→                {menu.categories.map((category) => {
+   623→                  const active = category.id === activeCat;
+   624→                  return (
+   625→                    <button
+   626→                      key={category.id}
+   627→                      ref={(el) => {
+   628→                        if (el) chipRefs.current.set(category.id, el);
+   629→                        else chipRefs.current.delete(category.id);
+   630→                      }}
+   631→                      type="button"
+   632→                      onClick={() => scrollToCategory(category.id)}
+   633→                      aria-pressed={active}
+   634→                      className={cn(
+   635→                        "shrink-0 rounded-full border px-4 py-2 text-sm font-semibold transition-all",
+   636→                        active
+   637→                          ? "border-primary bg-primary text-primary-foreground shadow-sm"
+   638→                          : "border-border bg-muted/50 text-foreground hover:border-primary/40 hover:bg-muted"
+   639→                      )}
+   640→                    >
+   641→                      {pick(category, "name")}
+   642→                    </button>
+   643→                  );
+   644→                })}
+   645→              </div>
+   646→            </nav>
+   647→
+   648→            <div className="space-y-10 pb-32 pt-6">
+   649→              {menu.categories.map((category) => (
+   650→                <section
+   651→                  key={category.id}
+   652→                  id={`cat-${category.id}`}
+   653→                  aria-labelledby={`cat-h-${category.id}`}
+   654→                  className="scroll-mt-20"
+   655→                >
+   656→                  <h2
+   657→                    id={`cat-h-${category.id}`}
+   658→                    className="mb-4 text-xl font-extrabold tracking-tight sm:text-2xl"
+   659→                  >
+   660→                    {pick(category, "name")}
+   661→                  </h2>
+   662→                  {category.items.length === 0 ? (
+   663→                    <p className="text-sm text-muted-foreground">{t("customer.unavailable")}</p>
+   664→                  ) : (
+   665→                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+   666→                      {category.items.map((item) => {
+   667→                        const line = cart.find((l) => l.menuItemId === item.id);
+   668→                        return (
+   669→                          <MenuCard
+   670→                            key={item.id}
+   671→                            item={item}
+   672→                            qty={line?.qty ?? 0}
+   673→                            currency={currency}
+   674→                            disabled={mutating}
+   675→                            onAdd={() => addToCart(item)}
+   676→                            onInc={() => line && changeQty(line, 1)}
+   677→                            onDec={() => line && changeQty(line, -1)}
+   678→                          />
+   679→                        );
+   680→                      })}
+   681→                    </div>
+   682→                  )}
+   683→                </section>
+   684→              ))}
+   685→            </div>
+   686→          </>
+   687→        )}
+   688→      </main>
+   689→
+   690→      {/* ── Minimal footer ─────────────────────────────────────────────────── */}
+   691→      <footer className="mt-auto border-t bg-muted/30">
+   692→        <p className="mx-auto w-full max-w-5xl px-4 py-4 text-center text-xs text-muted-foreground">
+   693→          {t("common.poweredBy")}
+   694→        </p>
+   695→      </footer>
+   696→
+   697→      {/* ── Floating cart button ──────────────────────────────────────────── */}
+   698→      {count > 0 ? (
+   699→        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+   700→          <Button
+   701→            size="lg"
+   702→            className="pointer-events-auto h-14 min-w-64 animate-in slide-in-from-bottom-8 gap-3 rounded-full px-6 text-base font-bold shadow-xl shadow-primary/25 duration-300"
+   703→            onClick={() => setCartOpen(true)}
+   704→            aria-label={t("customer.cartAria", { count })}
+   705→          >
+   706→            <ShoppingBag className="h-5 w-5 shrink-0" aria-hidden="true" />
+   707→            <span className="truncate">{t("customer.cart")}</span>
+   708→            <Badge className="min-w-6 rounded-full bg-primary-foreground/20 px-1.5 text-primary-foreground hover:bg-primary-foreground/20 tabular-nums">
+   709→              {count}
+   710→            </Badge>
+   711→            <Separator className="h-6 bg-primary-foreground/25" orientation="vertical" />
+   712→            <span className="tabular-nums">{formatMoney(total, currency, lang)}</span>
+   713→          </Button>
+   714→        </div>
+   715→      ) : null}
+   716→
+   717→      {/* ── Cart sheet (the table's SHARED cart — DB-backed) ───────────────── */}
+   718→      <Sheet open={cartOpen} onOpenChange={setCartOpen}>
+   719→        <SheetContent
+   720→          side={isRTL ? "left" : "right"}
+   721→          className="flex w-full flex-col gap-0 p-0 sm:max-w-md"
+   722→        >
+   723→          <SheetHeader className="border-b bg-card/60 px-5 py-4">
+   724→            <SheetTitle className="flex items-center gap-2 text-lg">
+   725→              <ShoppingBag className="h-5 w-5 text-primary" aria-hidden="true" />
+   726→              {t("customer.cart")}
+   727→            </SheetTitle>
+   728→            <SheetDescription>
+   729→              {t("common.tableN", { number: tableInfo.number })} · {tenant.name}
+   730→            </SheetDescription>
+   731→            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+   732→              <span className="inline-block size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+   733→              {t("customer.sharedCartNote")}
+   734→            </p>
+   735→          </SheetHeader>
+   736→
+   737→          {cart.length === 0 ? (
+   738→            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+   739→              <ShoppingBag className="h-10 w-10 text-muted-foreground/40" aria-hidden="true" />
+   740→              <p className="font-semibold">{t("customer.cartEmpty")}</p>
+   741→              <p className="max-w-xs text-sm text-muted-foreground">
+   742→                {t("customer.cartEmptyDesc")}
+   743→              </p>
+   744→              <Button
+   745→                variant="outline"
+   746→                className="mt-2 rounded-full"
+   747→                onClick={() => setCartOpen(false)}
+   748→              >
+   749→                {t("customer.browseMenu")}
+   750→              </Button>
+   751→            </div>
+   752→          ) : (
+   753→            <>
+   754→              <div className="custom-scrollbar flex-1 space-y-3 overflow-y-auto p-4">
+   755→                {cart.map((line) => {
+   756→                  const lineTotal = round2(line.price * line.qty);
+   757→                  const cap = capForLine(line);
+   758→                  const pending = line.id.startsWith("pending-");
+   759→                  return (
+   760→                    <div
+   761→                      key={line.id}
+   762→                      className="space-y-3 rounded-xl border bg-card p-3.5 shadow-sm"
+   763→                    >
+   764→                      <div className="flex items-start justify-between gap-2">
+   765→                        <div className="min-w-0">
+   766→                          <p className="truncate font-semibold">{pick(line, "name")}</p>
+   767→                          <p className="text-xs text-muted-foreground">
+   768→                            {formatMoney(line.price, currency, lang)} · {t("customer.unitPrice")}
+   769→                          </p>
+   770→                        </div>
+   771→                        <Button
+   772→                          variant="ghost"
+   773→                          size="icon"
+   774→                          className="h-9 w-9 shrink-0 text-muted-foreground hover:text-destructive"
+   775→                          disabled={mutating && !pending}
+   776→                          onClick={() => removeLine(line)}
+   777→                          aria-label={t("customer.removeItem", { name: pick(line, "name") })}
+   778→                        >
+   779→                          <Trash2 className="h-4 w-4" />
+   780→                        </Button>
+   781→                      </div>
+   782→
+   783→                      <Input
+   784→                        value={line.notes ?? ""}
+   785→                        onChange={(e) => changeNotes(line, e.target.value)}
+   786→                        onFocus={() => {
+   787→                          notesEditing.current = true;
+   788→                        }}
+   789→                        onBlur={() => commitNotes(line)}
+   790→                        onKeyDown={(e) => {
+   791→                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+   792→                        }}
+   793→                        placeholder={t("customer.notesPlaceholder")}
+   794→                        aria-label={t("customer.notesPlaceholder")}
+   795→                        className="h-9 bg-background text-sm"
+   796→                        maxLength={200}
+   797→                      />
+   798→
+   799→                      <div className="flex items-center justify-between gap-2">
+   800→                        <QtyStepper
+   801→                          qty={line.qty}
+   802→                          disabledDec={mutating && !pending}
+   803→                          disabledInc={line.qty >= cap || (mutating && !pending)}
+   804→                          onDec={() => changeQty(line, -1)}
+   805→                          onInc={() => changeQty(line, 1)}
+   806→                        />
+   807→                        <span className="font-bold tabular-nums">
+   808→                          {formatMoney(lineTotal, currency, lang)}
+   809→                        </span>
+   810→                      </div>
+   811→                    </div>
+   812→                  );
+   813→                })}
+   814→              </div>
+   815→
+   816→              <div className="space-y-4 border-t bg-card/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+   817→                <div className="space-y-1.5 text-sm">
+   818→                  <div className="flex items-center justify-between text-muted-foreground">
+   819→                    <span>{t("customer.subtotal")}</span>
+   820→                    <span className="tabular-nums">
+   821→                      {formatMoney(subtotal, currency, lang)}
+   822→                    </span>
+   823→                  </div>
+   824→                  <div className="flex items-center justify-between text-muted-foreground">
+   825→                    <span>{t("customer.tax", { rate: taxRate })}</span>
+   826→                    <span className="tabular-nums">
+   827→                      {formatMoney(taxAmount, currency, lang)}
+   828→                    </span>
+   829→                  </div>
+   830→                  <Separator />
+   831→                  <div className="flex items-center justify-between text-base font-bold">
+   832→                    <span>{t("customer.total")}</span>
+   833→                    <span className="tabular-nums">{formatMoney(total, currency, lang)}</span>
+   834→                  </div>
+   835→                </div>
+   836→
+   837→                <Button
+   838→                  size="lg"
+   839→                  className="h-12 w-full gap-2 text-base font-bold"
+   840→                  disabled={placing}
+   841→                  onClick={() => void placeOrder()}
+   842→                >
+   843→                  {placing ? (
+   844→                    <>
+   845→                      <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+   846→                      {t("customer.placing")}
+   847→                    </>
+   848→                  ) : (
+   849→                    <>
+   850→                      <Check className="h-5 w-5" aria-hidden="true" />
+   851→                      {t("customer.placeOrder")}
+   852→                    </>
+   853→                  )}
+   854→                </Button>
+   855→              </div>
+   856→            </>
+   857→          )}
+   858→        </SheetContent>
+   859→      </Sheet>
+   860→    </div>
+   861→  );
+   862→}
+   863→
+   864→/* ------------------------------ subcomponents ------------------------------ */
+   865→
+   866→/** Compact status card for ONE order of the table's sitting. */
+   867→function OrderStatusCard({ order, currency }: { order: OrderDTO; currency: string }) {
+   868→  const { t, lang, pick } = useI18n();
+   869→
+   870→  const cancelled = order.status === "CANCELLED";
+   871→  const stepIndex = cancelled ? -1 : TRACKER_STEPS.indexOf(order.status);
+   872→  const itemsSummary = order.items
+   873→    .map((item) => `${item.qty}× ${pick(item, "name")}`)
+   874→    .join(" · ");
+   875→
+   876→  return (
+   877→    <Card className="rounded-xl border-border/80 shadow-sm">
+   878→      <CardContent className="space-y-4 p-4">
+   879→        <div className="flex items-center justify-between gap-2">
+   880→          <div className="flex items-center gap-2.5">
+   881→            <span className="text-lg font-extrabold tabular-nums">#{order.orderNumber}</span>
+   882→            <span className="text-xs text-muted-foreground">
+   883→              {formatRelative(order.createdAt, lang)}
+   884→            </span>
+   885→          </div>
+   886→          <span className="text-sm font-bold tabular-nums">
+   887→            {formatMoney(order.total, currency, lang)}
+   888→          </span>
+   889→        </div>
+   890→
+   891→        <p className="truncate text-sm text-muted-foreground" title={itemsSummary}>
+   892→          {itemsSummary}
+   893→        </p>
+   894→
+   895→        {cancelled ? (
+   896→          <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-center text-sm font-medium text-red-600 dark:text-red-400">
+   897→            {t("status.order.cancelled")}
+   898→          </p>
+   899→        ) : (
+   900→          <ol className="flex items-start">
+   901→            {TRACKER_STEPS.map((step, index) => {
+   902→              const done = index < stepIndex;
+   903→              const current = index === stepIndex;
+   904→              return (
+   905→                <li
+   906→                  key={step}
+   907→                  className="relative flex flex-1 flex-col items-center gap-1.5 text-center"
+   908→                  aria-current={current ? "step" : undefined}
+   909→                >
+   910→                  {index > 0 ? (
+   911→                    <span
+   912→                      aria-hidden="true"
+   913→                      className={cn(
+   914→                        "absolute top-3 end-1/2 h-0.5 w-full",
+   915→                        done || current ? "bg-primary" : "bg-border"
+   916→                      )}
+   917→                    />
+   918→                  ) : null}
+   919→                  <span
+   920→                    className={cn(
+   921→                      "relative z-10 flex size-6 items-center justify-center rounded-full border-2 transition-colors",
+   922→                      done
+   923→                        ? "border-primary bg-primary text-primary-foreground"
+   924→                        : current
+   925→                          ? "border-primary bg-primary/10 text-primary"
+   926→                          : "border-border bg-muted text-muted-foreground"
+   927→                    )}
+   928→                  >
+   929→                    {done ? (
+   930→                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+   931→                    ) : current ? (
+   932→                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+   933→                    ) : (
+   934→                      <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+   935→                    )}
+   936→                  </span>
+   937→                  <span
+   938→                    className={cn(
+   939→                      "text-[10px] leading-tight",
+   940→                      current
+   941→                        ? "font-bold text-foreground"
+   942→                        : done
+   943→                          ? "font-medium text-foreground/80"
+   944→                          : "text-muted-foreground"
+   945→                    )}
+   946→                  >
+   947→                    {t(`status.order.${step.toLowerCase()}`)}
+   948→                  </span>
+   949→                </li>
+   950→              );
+   951→            })}
+   952→          </ol>
+   953→        )}
+   954→      </CardContent>
+   955→    </Card>
+   956→  );
+   957→}
+   958→
+   959→/** Item card for the menu grid — image, localized name/description, price, add/stepper. */
+   960→function MenuCard({
+   961→  item,
+   962→  qty,
+   963→  currency,
+   964→  disabled,
+   965→  onAdd,
+   966→  onInc,
+   967→  onDec,
+   968→}: {
+   969→  item: PublicMenuItem;
+   970→  qty: number;
+   971→  currency: string;
+   972→  disabled?: boolean;
+   973→  onAdd: () => void;
+   974→  onInc: () => void;
+   975→  onDec: () => void;
+   976→}) {
+   977→  const { t, lang, pick } = useI18n();
+   978→
+   979→  const soldOut = item.stockLeft !== null && item.stockLeft <= 0;
+   980→  const isDisabled = soldOut || !item.available;
+   981→  const localized = pick(item, "name");
+   982→  const showEnglish = lang !== "en" && item.name && item.name !== localized;
+   983→  const cap = item.stockLeft !== null ? Math.min(item.stockLeft, MAX_QTY) : MAX_QTY;
+   984→
+   985→  return (
+   986→    <article
+   987→      className={cn(
+   988→        "group flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all",
+   989→        isDisabled ? "opacity-90" : "hover:-translate-y-0.5 hover:shadow-md"
+   990→      )}
+   991→    >
+   992→      <div className="relative aspect-video overflow-hidden bg-muted">
+   993→        {item.imageUrl ? (
+   994→          <img
+   995→            src={item.imageUrl}
+   996→            alt={localized}
+   997→            loading="lazy"
+   998→            className={cn(
+   999→              "h-full w-full object-cover transition-transform duration-300",
+  1000→              !isDisabled && "group-hover:scale-105"
+  1001→            )}
+  1002→          />
+  1003→        ) : (
+  1004→          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/15 via-amber-500/10 to-primary/5 text-muted-foreground/50">
+  1005→            <UtensilsCrossed className="h-10 w-10" aria-hidden="true" />
+  1006→          </div>
+  1007→        )}
+  1008→
+  1009→        {isDisabled ? (
+  1010→          <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/75 backdrop-blur-[2px]">
+  1011→            <span className="rounded-full bg-foreground/85 px-3.5 py-1 text-xs font-bold uppercase tracking-wide text-background">
+  1012→              {soldOut ? t("customer.soldOut") : t("customer.unavailable")}
+  1013→            </span>
+  1014→          </div>
+  1015→        ) : null}
+  1016→      </div>
+  1017→
+  1018→      <div className="flex flex-1 flex-col gap-2 p-4">
+  1019→        <div className="flex items-start justify-between gap-3">
+  1020→          <div className="min-w-0">
+  1021→            <h3 className="font-bold leading-tight">{localized}</h3>
+  1022→            {showEnglish ? (
+  1023→              <p className="mt-0.5 truncate text-xs text-muted-foreground">{item.name}</p>
+  1024→            ) : null}
+  1025→          </div>
+  1026→          <div className="shrink-0 text-end">
+  1027→            {item.basePrice != null && item.discountPct ? (
+  1028→              <p className="text-xs text-muted-foreground line-through tabular-nums" dir="ltr">
+  1029→                {formatMoney(item.basePrice, currency, lang)}
+  1030→              </p>
+  1031→            ) : null}
+  1032→            <p className="text-base font-bold text-primary tabular-nums">
+  1033→              {formatMoney(item.price, currency, lang)}
+  1034→              {item.discountPct ? (
+  1035→                <span
+  1036→                  className="ms-1.5 inline-block rounded-full bg-emerald-500/15 px-1.5 py-0.5 align-middle text-[10px] font-bold text-emerald-700 dark:text-emerald-400"
+  1037→                  dir="ltr"
+  1038→                >
+  1039→                  −{formatNumber(item.discountPct, lang)}%
+  1040→                </span>
+  1041→              ) : null}
+  1042→            </p>
+  1043→          </div>
+  1044→        </div>
+  1045→
+  1046→        {pick(item, "description") ? (
+  1047→          <p className="line-clamp-2 text-sm leading-snug text-muted-foreground">
+  1048→            {pick(item, "description")}
+  1049→          </p>
+  1050→        ) : null}
+  1051→
+  1052→        <div className="mt-auto flex items-center justify-between gap-2 pt-1.5">
+  1053→          {item.stockLeft !== null && item.stockLeft > 0 ? (
+  1054→            <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+  1055→              {t("customer.stockLeft", { count: item.stockLeft })}
+  1056→            </span>
+  1057→          ) : (
+  1058→            <span />
+  1059→          )}
+  1060→
+  1061→          {isDisabled ? null : qty === 0 ? (
+  1062→            <Button
+  1063→              size="sm"
+  1064→              className="gap-1.5 rounded-full px-4 font-semibold"
+  1065→              disabled={disabled}
+  1066→              onClick={onAdd}
+  1067→            >
+  1068→              <Plus className="h-4 w-4" aria-hidden="true" />
+  1069→              {t("customer.add")}
+  1070→            </Button>
+  1071→          ) : (
+  1072→            <QtyStepper
+  1073→              qty={qty}
+  1074→              disabledInc={qty >= cap || disabled}
+  1075→              disabledDec={disabled}
+  1076→              onInc={onInc}
+  1077→              onDec={onDec}
+  1078→            />
+  1079→          )}
+  1080→        </div>
+  1081→      </div>
+  1082→    </article>
+  1083→  );
+  1084→}
+  1085→
+  1086→/** Round − qty + stepper (RTL-safe, touch friendly). */
+  1087→function QtyStepper({
+  1088→  qty,
+  1089→  onInc,
+  1090→  onDec,
+  1091→  disabledInc,
+  1092→  disabledDec = false,
+  1093→}: {
+  1094→  qty: number;
+  1095→  onInc: () => void;
+  1096→  onDec: () => void;
+  1097→  disabledInc?: boolean;
+  1098→  disabledDec?: boolean;
+  1099→}) {
+  1100→  const { t } = useI18n();
+  1101→  return (
+  1102→    <div
+  1103→      className="flex items-center gap-0.5 rounded-full border bg-background p-1 shadow-sm"
+  1104→      role="group"
+  1105→    >
+  1106→      <button
+  1107→        type="button"
+  1108→        onClick={onDec}
+  1109→        disabled={disabledDec}
+  1110→        aria-label={t("customer.decreaseQty")}
+  1111→        className="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+  1112→      >
+  1113→        <Minus className="h-4 w-4" aria-hidden="true" />
+  1114→      </button>
+  1115→      <span className="min-w-7 text-center text-sm font-bold tabular-nums" aria-live="polite">
+  1116→        {qty}
+  1117→      </span>
+  1118→      <button
+  1119→        type="button"
+  1120→        onClick={onInc}
+  1121→        disabled={disabledInc}
+  1122→        aria-label={t("customer.increaseQty")}
+  1123→        className="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+  1124→      >
+  1125→        <Plus className="h-4 w-4" aria-hidden="true" />
+  1126→      </button>
+  1127→    </div>
+  1128→  );
+  1129→}
+  1130→
