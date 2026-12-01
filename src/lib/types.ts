@@ -326,6 +326,10 @@ export interface TenantSettingsDTO {
   taxRate: number;
   autoPrintOnOrder: boolean;
   autoPrintOnSettle: boolean;
+  /** Idle-table alert threshold in minutes (0 = disabled). */
+  idleTableAlertMin: number;
+  /** Financial threshold (tenant currency) that marks a waste event "high". */
+  wasteAlertCost: number;
 }
 
 /* ------------------------------ Phase 3: analytics ------------------------------ */
@@ -1041,4 +1045,70 @@ export interface SpecialsRunResponse {
 export interface SpecialsListResponse {
   pending: SpecialSuggestionDTO[];
   history: SpecialSuggestionDTO[];
+}
+
+/* ------------------------------ Phase 6: notifications ------------------------------ */
+
+/**
+ * Realtime notification & alert engine types. Every notification is persisted
+ * per-recipient (fan-out), tenant-isolated, localized on the CLIENT via
+ * `notif.<TYPE>.title` / `notif.<TYPE>.message` i18n keys + the `payload` map —
+ * the stored `title`/`message` strings are the canonical English fallback.
+ */
+export const NOTIFICATION_TYPES = [
+  "ORDER_NEW",
+  "ORDER_READY",
+  "ORDER_CANCELLED",
+  "BILL_REQUESTED",
+  "TABLE_IDLE",
+  "STOCK_LOW",
+  "STOCK_OUT",
+  "WASTE_HIGH",
+  "PREP_ADJUSTMENT",
+  "SURPLUS_SPECIAL",
+  "STAFF_JOINED",
+  "STAFF_ROLE_CHANGED",
+  "TRIAL_EXPIRING",
+] as const;
+
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
+/** Distinct alert chimes: pleasant double-chime vs soft urgent pulse. */
+export type NotificationSoundKind = "action" | "urgent";
+
+/** Which chime a notification type plays (client-side audio alert system). */
+export const NOTIFICATION_SOUNDS: Record<NotificationType, NotificationSoundKind> = {
+  ORDER_NEW: "action",
+  ORDER_READY: "action",
+  ORDER_CANCELLED: "urgent",
+  BILL_REQUESTED: "action",
+  TABLE_IDLE: "urgent",
+  STOCK_LOW: "urgent",
+  STOCK_OUT: "urgent",
+  WASTE_HIGH: "urgent",
+  PREP_ADJUSTMENT: "action",
+  SURPLUS_SPECIAL: "action",
+  STAFF_JOINED: "action",
+  STAFF_ROLE_CHANGED: "action",
+  TRIAL_EXPIRING: "urgent",
+};
+
+export interface NotificationDTO {
+  id: string;
+  type: NotificationType;
+  /** Canonical fallback text (client localizes via type + payload). */
+  title: string;
+  message: string;
+  /** Hash-route deep link, e.g. "dashboard/orders" or "kitchen". */
+  link: string | null;
+  /** Localization params: {table, number, count, item, name...}. */
+  payload: Record<string, string | number>;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationDTO[];
+  unread: number;
+  soundMuted: boolean;
 }

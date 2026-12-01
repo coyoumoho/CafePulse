@@ -22,6 +22,8 @@ model Tenant {
   phone             String?
   autoPrintOnOrder  Boolean  @default(true) // auto-print ticket when a customer places an order
   autoPrintOnSettle Boolean  @default(true) // auto-print invoice when an order is settled
+  idleTableAlertMin Int      @default(45) // minutes before an open table sitting fires an idle alert (0 = off)
+  wasteAlertCost    Float    @default(5) // financial threshold that marks a waste event "high" (tenant currency)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
@@ -47,6 +49,9 @@ model Tenant {
   prepAdjustments   PrepAdjustment[]
   specialSuggestions SpecialSuggestion[]
 
+  // Phase 6 — Realtime notification & alert engine (role-based, persistent)
+  notifications    Notification[]
+
   @@index([status])
 }
 
@@ -59,9 +64,11 @@ model User {
   tenantId      String?
   tenant        Tenant?        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   isActive      Boolean        @default(true)
+  soundMuted    Boolean        @default(false) // notification alert sound muted (per user)
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   refreshTokens RefreshToken[]
+  notifications Notification[]
 }
 
 model RefreshToken {
@@ -423,6 +430,37 @@ model DemandForecast {
  * milk lost, $0.41". Raw ingredient waste (expired milk etc.) logs directly
  * against the ingredient instead of a menu item.
  */
+/**
+ * One persisted, tenant-isolated notification row. Notifications are
+ * FANNED OUT per targeted user (one row per recipient) so `isRead` is always
+ * personal; `role` records the broadcast role the row was created for.
+ *
+ * `type` + `payloadJson` drive the client-side localization (AR/EN/FR) via the
+ * i18n keys `notif.<TYPE>.title` / `notif.<TYPE>.message`; `title`/`message`
+ * store the canonical English fallback for auditing and unknown types.
+ * `entityId` (order/table/ingredient/user id) powers the dedupe windows that
+ * keep threshold alerts from spamming.
+ */
+model Notification {
+  id           String   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role         String // broadcast role the row was fanned out to: OWNER | MANAGER | STAFF
+  type         String // ORDER_NEW | ORDER_READY | ORDER_CANCELLED | BILL_REQUESTED | TABLE_IDLE | STOCK_LOW | STOCK_OUT | WASTE_HIGH | PREP_ADJUSTMENT | SURPLUS_SPECIAL | STAFF_JOINED | STAFF_ROLE_CHANGED | TRIAL_EXPIRING
+  title        String // canonical fallback text
+  message      String // canonical fallback text
+  link         String? // hash-route deep link, e.g. "dashboard/orders"
+  entityId     String? // dedupe/context key (orderId, tableId, ingredientId, userId...)
+  payloadJson  String   @default("{}") // localization params: {table, number, count, item...}
+  isRead       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId, userId, createdAt])
+  @@index([tenantId, type, entityId, createdAt])
+}
+
 model WasteLog {
   id               String    @id @default(cuid())
   tenantId         String

@@ -12,6 +12,8 @@ function toSettingsDTO(t: {
   taxRate: number;
   autoPrintOnOrder: boolean;
   autoPrintOnSettle: boolean;
+  idleTableAlertMin: number;
+  wasteAlertCost: number;
 }): TenantSettingsDTO {
   return {
     name: t.name,
@@ -21,6 +23,8 @@ function toSettingsDTO(t: {
     taxRate: t.taxRate,
     autoPrintOnOrder: t.autoPrintOnOrder,
     autoPrintOnSettle: t.autoPrintOnSettle,
+    idleTableAlertMin: t.idleTableAlertMin,
+    wasteAlertCost: t.wasteAlertCost,
   };
 }
 
@@ -51,6 +55,8 @@ export const PATCH = withAuth({ permission: "settings:write", requireTenant: tru
       taxRate?: number;
       autoPrintOnOrder?: boolean;
       autoPrintOnSettle?: boolean;
+      idleTableAlertMin?: number;
+      wasteAlertCost?: number;
     } | null;
 
     const data: Record<string, unknown> = {};
@@ -94,6 +100,22 @@ export const PATCH = withAuth({ permission: "settings:write", requireTenant: tru
     }
     if (typeof body?.autoPrintOnOrder === "boolean") data.autoPrintOnOrder = body.autoPrintOnOrder;
     if (typeof body?.autoPrintOnSettle === "boolean") data.autoPrintOnSettle = body.autoPrintOnSettle;
+
+    // Phase 6 — notification alert thresholds.
+    if (body?.idleTableAlertMin !== undefined) {
+      const idleTableAlertMin = Number(body.idleTableAlertMin);
+      if (!Number.isInteger(idleTableAlertMin) || idleTableAlertMin < 0 || idleTableAlertMin > 240) {
+        return jsonError("The idle-table alert threshold must be between 0 and 240 minutes.", 400);
+      }
+      data.idleTableAlertMin = idleTableAlertMin;
+    }
+    if (body?.wasteAlertCost !== undefined) {
+      const wasteAlertCost = Number(body.wasteAlertCost);
+      if (!Number.isFinite(wasteAlertCost) || wasteAlertCost < 0 || wasteAlertCost > 100_000) {
+        return jsonError("The high-waste alert threshold must be between 0 and 100000.", 400);
+      }
+      data.wasteAlertCost = Math.round(wasteAlertCost * 100) / 100;
+    }
 
     if (Object.keys(data).length === 0) {
       return jsonError("Nothing to update.", 400);

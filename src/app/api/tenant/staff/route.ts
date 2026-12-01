@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { jsonError, hashPassword } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
+import { notifyRoles } from "@/lib/notifications";
 import type { StaffRow, UserRole } from "@/lib/types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -82,6 +83,18 @@ export const POST = withAuth({ permission: "staff:manage", requireTenant: true }
       targetType: "user",
       targetName: created.email,
       details: `Role: ${role}. Added to ${ctx.tenant.name}.`,
+    });
+
+    // Phase 6 — a new team member joined: notify the workspace Owners
+    // (the inviting owner is the actor and is excluded).
+    await notifyRoles(ctx.tenantId, ["OWNER"], {
+      type: "STAFF_JOINED",
+      title: "New team member joined",
+      message: `${created.name} (${created.email}) joined as ${role.toLowerCase()}.`,
+      link: "dashboard/team",
+      entityId: created.id,
+      excludeUserId: ctx.user.id,
+      payload: { name: created.name, role },
     });
 
     return NextResponse.json(

@@ -4,6 +4,7 @@ import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { can } from "@/lib/permissions";
 import { broadcast } from "@/lib/realtime";
+import { notifyRoles } from "@/lib/notifications";
 import { toOrderDTO } from "@/lib/dto";
 import { closeSessionIfDrained } from "@/lib/table-session";
 import { ORDER_STATUSES, PAYMENT_METHODS, type OrderDTO } from "@/lib/types";
@@ -89,6 +90,33 @@ export const PATCH = withAuth<{ id: string }>(
 
       const dto: OrderDTO = toOrderDTO(fresh);
       await broadcast(`tenant:${ctx.tenantId}`, "order:updated", { order: dto });
+
+      // Phase 6 — role-based notification fan-out on the two statuses that
+      // need a floor reaction: READY (waiters serve the table immediately) and
+      // CANCELLED. The actor never gets notified about their own action.
+      const tableLabel =
+        dto.tableNumber !== null ? { table: dto.tableNumber } : {};
+      if (dto.status === "READY") {
+        await notifyRoles(ctx.tenantId, ["STAFF", "MANAGER"], {
+          type: "ORDER_READY",
+          title: `Order #${dto.orderNumber} is ready`,
+          message: `Order #${dto.orderNumber} for table ${dto.tableNumber} is ready — serve it now.`,
+          link: "dashboard/orders",
+          entityId: dto.id,
+          excludeUserId: ctx.user.id,
+          payload: { number: dto.orderNumber, ...tableLabel },
+        });
+      } else if (dto.status === "CANCELLED") {
+        await notifyRoles(ctx.tenantId, ["STAFF", "MANAGER"], {
+          type: "ORDER_CANCELLED",
+          title: `Order #${dto.orderNumber} cancelled`,
+          message: `Order #${dto.orderNumber} was cancelled.`,
+          link: "dashboard/orders",
+          entityId: dto.id,
+          excludeUserId: ctx.user.id,
+          payload: { number: dto.orderNumber, ...tableLabel },
+        });
+      }
 
       return NextResponse.json({ order: dto });
     } catch (err) {

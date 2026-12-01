@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Invoice, Order } from "@prisma/client";
 import { db } from "@/lib/db";
 import { broadcast } from "@/lib/realtime";
+import { checkIngredientStockAlerts, notifyRoles } from "@/lib/notifications";
 import { computeEffectivePrices } from "@/lib/pricing";
 import { logAudit } from "@/lib/audit";
 import { round2, toInvoiceDTO, toOrderDTO } from "@/lib/dto";
@@ -437,6 +438,27 @@ export async function POST(req: Request): Promise<Response> {
         cartQty: 0,
       });
     }
+
+    // Phase 6 — realtime notification fan-out: the kitchen + waiters hear
+    // the new QR order instantly (chime + toast + notification center), with
+    // the exact table number.
+    await notifyRoles(tenantId, ["STAFF", "MANAGER"], {
+      type: "ORDER_NEW",
+      title: `New order #${created.order.orderNumber}`,
+      message: `Table ${table.number} placed order #${created.order.orderNumber} (${snapshot.length} line(s), ${total}).`,
+      link: "dashboard/orders",
+      entityId: created.order.id,
+      payload: {
+        table: table.number,
+        number: created.order.orderNumber,
+        count: snapshot.reduce((sum, line) => sum + line.qty, 0),
+        total,
+      },
+    });
+
+    // Phase 6 — ingredient threshold alerts after the auto-deduction (low
+    // stock / out of stock, deduped per ingredient).
+    await checkIngredientStockAlerts(tenantId, [...ingredientBurn.keys()]);
 
     // Platform audit entry when dynamic pricing shaped this order.
     const adjustedCount = lines.filter((l) => effectivePrices.get(l.menuItemId)?.hasRule).length;

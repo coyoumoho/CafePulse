@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
+import { notifyRoles } from "@/lib/notifications";
 import { generateSpecialSuggestions, listSpecialSuggestions } from "@/lib/waste";
 
 // GET /api/tenant/waste/specials — the current PENDING surplus-rescue special
@@ -25,6 +26,27 @@ export const GET = withAuth({ permission: "waste:read", requireTenant: true }, a
 export const POST = withAuth({ permission: "waste:manage", requireTenant: true }, async (_req, ctx) => {
   try {
     const suggestions = await generateSpecialSuggestions(ctx.tenantId);
+
+    // Phase 6 — the engine minted new surplus-rescue specials: alert
+    // Managers + Owners (the actor who ran the engine is excluded).
+    if (suggestions.length > 0) {
+      const top = suggestions[0];
+      await notifyRoles(ctx.tenantId, ["MANAGER", "OWNER"], {
+        type: "SURPLUS_SPECIAL",
+        title: "New surplus special suggested",
+        message: `The engine suggests ${suggestions.length} surplus special(s). Top: “${top.name}” at ${top.suggestedPrice}.`,
+        link: "dashboard/waste",
+        entityId: top.id,
+        excludeUserId: ctx.user.id,
+        payload: {
+          count: suggestions.length,
+          item: top.name,
+          itemAr: top.nameAr || top.name,
+          itemFr: top.nameFr || top.name,
+          price: top.suggestedPrice,
+        },
+      });
+    }
 
     await logAudit({
       actorEmail: ctx.user.email,

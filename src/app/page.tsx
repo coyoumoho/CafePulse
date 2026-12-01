@@ -17,6 +17,7 @@ import { SuspendedScreen } from "@/components/auth/suspended-screen";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { CustomerMenuView } from "@/components/customer/customer-menu-view";
 import { KitchenDisplay } from "@/components/kitchen/kitchen-display";
+import { NotificationProvider } from "@/components/notifications/notification-provider";
 
 const GUEST_VIEWS = ["", "login", "register"];
 const DASHBOARD_VIEWS = [
@@ -150,5 +151,12 @@ export default function Home() {
     content = <LandingPage onLogin={() => navigate("login")} onRegister={() => navigate("register")} />;
   }
 
-  return <I18nProvider>{content}</I18nProvider>;
+  return (
+    <I18nProvider>
+      {content}
+      {/* Phase 6 — global realtime notification engine (staff toasts + alerts;
+          self-deactivates for guests, the customer menu and the Super Admin) */}
+      <NotificationProvider navigate={navigate} />
+    </I18nProvider>
+  );
 }

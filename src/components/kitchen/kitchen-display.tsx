@@ -43,6 +43,7 @@ import { buildReceiptHtml, printHtml } from "@/lib/receipt";
 import { formatRelative } from "@/lib/format";
 import { KITCHEN_DEMO_EMAIL, KITCHEN_DEMO_PASSWORD } from "@/lib/demo";
 import { cn } from "@/lib/utils";
+import { NotificationBell } from "@/components/notifications/notification-bell";
 import type { InvoiceDetailDTO, OrderDTO, OrderStatus } from "@/lib/types";
 
 /* ------------------------------ constants ------------------------------ */
@@ -506,6 +507,8 @@ function KitchenBoard({ navigate }: { navigate: (to: string) => void }) {
         </span>
 
         <div className="flex items-center gap-1.5">
+          {/* Phase 6 — live notification bell (alerts target this user) */}
+          <NotificationBell onNavigate={(link) => link && navigate(link)} className="size-9" />
           <LanguageSwitcher buttonVariant="ghost" />
           <ThemeToggle variant="ghost" />
           <Button

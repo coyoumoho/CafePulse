@@ -46,6 +46,7 @@ import { can } from "@/lib/permissions";
 import { useI18n } from "@/lib/i18n";
 import { initials } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { NotificationBell } from "@/components/notifications/notification-bell";
 import type { LucideIcon } from "lucide-react";
 
 function NavItem({
@@ -131,10 +132,12 @@ function SidebarContent({ route, navigate, onNavigate }: { route: string; naviga
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-16 shrink-0 items-center border-b px-5">
+      <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b px-5">
         <button type="button" onClick={() => go("dashboard")} aria-label={t("dash.homeAria")}>
           <CafePulseLogo size="sm" />
         </button>
+        {/* Phase 6 — persistent notification bell with live unread badge */}
+        <NotificationBell onNavigate={(link) => link && navigate(link)} />
       </div>
 
       <div className="flex-1 space-y-1 overflow-y-auto p-3">
@@ -222,7 +225,7 @@ export function DashboardShell({ route, navigate }: { route: string; navigate: (
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center justify-between border-b bg-background px-4 lg:hidden print:hidden">
+        <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b bg-background px-4 lg:hidden print:hidden">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" aria-label={t("dash.openNav")}>
@@ -235,11 +238,15 @@ export function DashboardShell({ route, navigate }: { route: string; navigate: (
             </SheetContent>
           </Sheet>
           <CafePulseLogo size="sm" />
-          <Avatar className="h-8 w-8 border">
-            <AvatarFallback className="bg-primary/10 text-[11px] font-semibold text-primary">
-              {initials(user?.name ?? t("common.cafeUser"))}
-            </AvatarFallback>
-          </Avatar>
+          <div className="flex items-center gap-1">
+            {/* Phase 6 — persistent notification bell with live unread badge */}
+            <NotificationBell onNavigate={(link) => link && navigate(link)} />
+            <Avatar className="h-8 w-8 border">
+              <AvatarFallback className="bg-primary/10 text-[11px] font-semibold text-primary">
+                {initials(user?.name ?? t("common.cafeUser"))}
+              </AvatarFallback>
+            </Avatar>
+          </div>
         </header>
 
         <main className="custom-scrollbar flex-1 overflow-y-auto print:h-auto print:overflow-visible">

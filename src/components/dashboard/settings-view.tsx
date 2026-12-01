@@ -22,9 +22,11 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { Bell } from "lucide-react";
 import { RefreshButton } from "@/components/shared/refresh-button";
 import { apiPatch } from "@/lib/api";
 import { useApiData } from "@/lib/use-api-data";
+import { useNotificationStore } from "@/store/notifications";
 import { useAuthStore } from "@/store/auth";
 import { useI18n } from "@/lib/i18n";
 import { CURRENCIES, type TableDTO, type TenantSettingsDTO } from "@/lib/types";
@@ -39,6 +41,9 @@ export function SettingsView() {
   }>("/api/tenant/settings", t("settings.loadError"));
 
   const settings = data?.settings ?? null;
+  // Personal alert-sound preference (per user/device — instant save, independent of the tenant form).
+  const soundEnabled = useNotificationStore((state) => state.soundEnabled);
+  const setSound = useNotificationStore((state) => state.setSound);
   // Editable draft keyed to the loaded settings object — when the server data
   // changes (refresh / save), any stale draft is discarded automatically.
   // (Avoids a setState-in-effect sync.)
@@ -71,6 +76,16 @@ export function SettingsView() {
       toast.error(t("settings.invalidTax"));
       return;
     }
+    const idleTableAlertMin = Number(form.idleTableAlertMin);
+    if (!Number.isInteger(idleTableAlertMin) || idleTableAlertMin < 0 || idleTableAlertMin > 240) {
+      toast.error(t("settings.invalidIdleAlert"));
+      return;
+    }
+    const wasteAlertCost = Number(form.wasteAlertCost);
+    if (!Number.isFinite(wasteAlertCost) || wasteAlertCost < 0 || wasteAlertCost > 100_000) {
+      toast.error(t("settings.invalidWasteAlert"));
+      return;
+    }
     setSaving(true);
     const res = await apiPatch<{ settings: TenantSettingsDTO }>("/api/tenant/settings", {
       name,
@@ -80,6 +95,8 @@ export function SettingsView() {
       taxRate,
       autoPrintOnOrder: form.autoPrintOnOrder,
       autoPrintOnSettle: form.autoPrintOnSettle,
+      idleTableAlertMin,
+      wasteAlertCost,
     });
     setSaving(false);
     if (res.ok && res.data) {
@@ -245,6 +262,63 @@ export function SettingsView() {
                   disabled={!isOwner}
                   onCheckedChange={(v) => update({ autoPrintOnSettle: v })}
                 />
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* ── alerts & notifications ─────────────────────────────── */}
+          <Card className="border-border/80 shadow-sm">
+            <CardHeader className="pb-4">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Bell className="h-4 w-4 text-primary" aria-hidden="true" />
+                {t("settings.notifications")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+                <div>
+                  <Label htmlFor="settings-notif-sound" className="text-sm font-medium">
+                    {t("settings.soundAlerts")}
+                  </Label>
+                  <p className="text-xs text-muted-foreground">{t("settings.soundAlertsHint")}</p>
+                </div>
+                <Switch
+                  id="settings-notif-sound"
+                  checked={soundEnabled}
+                  onCheckedChange={(v) => void setSound(v)}
+                />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="settings-idle-alert">{t("settings.idleAlert")}</Label>
+                  <Input
+                    id="settings-idle-alert"
+                    type="number"
+                    min="0"
+                    max="240"
+                    step="5"
+                    dir="ltr"
+                    value={form.idleTableAlertMin}
+                    disabled={!isOwner}
+                    onChange={(e) => update({ idleTableAlertMin: Number(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">{t("settings.idleAlertHint")}</p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="settings-waste-alert">{t("settings.wasteAlert")}</Label>
+                  <Input
+                    id="settings-waste-alert"
+                    type="number"
+                    min="0"
+                    max="100000"
+                    step="0.5"
+                    dir="ltr"
+                    value={form.wasteAlertCost}
+                    disabled={!isOwner}
+                    onChange={(e) => update({ wasteAlertCost: Number(e.target.value) })}
+                  />
+                  <p className="text-xs text-muted-foreground">{t("settings.wasteAlertHint")}</p>
+                </div>
               </div>
             </CardContent>
           </Card>

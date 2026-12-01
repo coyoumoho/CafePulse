@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { broadcast } from "@/lib/realtime";
+import { notifyRoles } from "@/lib/notifications";
 import { toOrderDTO } from "@/lib/dto";
 import type { OrderDTO } from "@/lib/types";
 
@@ -36,6 +37,24 @@ export const PATCH = withAuth<{ id: string }>(
 
       const dto: OrderDTO = toOrderDTO(updated);
       await broadcast(`tenant:${ctx.tenantId}`, "order:updated", { order: dto });
+
+      // Phase 6 — the kitchen flipped the ticket to READY: alert the waiters
+      // (and managers) to serve the table immediately. The kitchen user who
+      // advanced the ticket is never notified about their own action.
+      if (status === "READY") {
+        await notifyRoles(ctx.tenantId, ["STAFF", "MANAGER"], {
+          type: "ORDER_READY",
+          title: `Order #${dto.orderNumber} is ready`,
+          message: `Order #${dto.orderNumber} for table ${dto.tableNumber} is ready — serve it now.`,
+          link: "dashboard/orders",
+          entityId: dto.id,
+          excludeUserId: ctx.user.id,
+          payload: {
+            number: dto.orderNumber,
+            ...(dto.tableNumber !== null ? { table: dto.tableNumber } : {}),
+          },
+        });
+      }
 
       return NextResponse.json({ order: dto });
     } catch (err) {

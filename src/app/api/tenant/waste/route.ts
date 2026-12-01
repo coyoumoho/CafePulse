@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
+import { checkIngredientStockAlerts, notifyRoles } from "@/lib/notifications";
 import {
   MAX_ANALYTICS_DAYS,
   getWasteAnalytics,
@@ -132,6 +133,37 @@ export const POST = withAuth({ permission: "waste:log", requireTenant: true }, a
       note,
     });
     if ("error" in result) return jsonError(result.error, 400);
+
+    // Phase 6 — high-waste alert: the event cost exceeded the tenant's
+    // configured financial threshold (Managers + Owners; the logger excluded).
+    const tenantCfg = await db.tenant.findUnique({
+      where: { id: ctx.tenantId },
+      select: { wasteAlertCost: true, currency: true },
+    });
+    if (tenantCfg && result.log.estimatedCost >= tenantCfg.wasteAlertCost) {
+      const itemBase = result.log.itemName || result.log.ingredientName || "—";
+      await notifyRoles(ctx.tenantId, ["MANAGER", "OWNER"], {
+        type: "WASTE_HIGH",
+        title: "High waste logged",
+        message: `A waste event of ${result.log.estimatedCost} ${tenantCfg.currency} was logged: ${itemBase}.`,
+        link: "dashboard/waste",
+        entityId: result.log.id,
+        excludeUserId: ctx.user.id,
+        payload: {
+          cost: result.log.estimatedCost,
+          currency: tenantCfg.currency,
+          item: itemBase,
+          reason: result.log.reason,
+        },
+      });
+    }
+
+    // Phase 6 — ingredient threshold alerts after the waste deduction.
+    await checkIngredientStockAlerts(
+      ctx.tenantId,
+      result.stockImpact.map((impact) => impact.ingredientId),
+      { excludeUserId: ctx.user.id }
+    );
 
     await logAudit({
       actorEmail: ctx.user.email,

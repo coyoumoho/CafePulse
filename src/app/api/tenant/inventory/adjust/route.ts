@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
+import { checkIngredientStockAlerts } from "@/lib/notifications";
 import { round2 } from "@/lib/dto";
 import type { IngredientDTO } from "@/lib/types";
 
@@ -90,6 +91,13 @@ export const POST = withAuth(
       });
 
       const usedInCount = await db.recipeItem.count({ where: { ingredientId } });
+
+      // Phase 6 — threshold alerts after the manual adjustment crossed the
+      // minimum-stock line or zero (deduped per ingredient; actor excluded).
+      await checkIngredientStockAlerts(ctx.tenantId, [ingredientId], {
+        excludeUserId: ctx.user.id,
+      });
+
       return NextResponse.json({ ingredient: toIngredientDTO(updated, usedInCount) });
     } catch (err) {
       console.error("[tenant/inventory/adjust POST] failed", err);

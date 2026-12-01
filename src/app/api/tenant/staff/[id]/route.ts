@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { jsonError, hashPassword, revokeAllUserTokens } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
+import { notifyRoles, notifyUser } from "@/lib/notifications";
 import type { UserRole } from "@/lib/types";
 
 const ASSIGNABLE_ROLES: UserRole[] = ["MANAGER", "STAFF"];
@@ -66,6 +67,27 @@ export const PATCH = withAuth<{ id: string }>(
           targetName: updated.email,
           details: `Role changed ${target.role} -> ${role} in ${ctx.tenant.name}.`,
         });
+
+        // Phase 6 — a team member's role was modified: notify the workspace
+        // Owners (actor excluded) and the affected member themselves.
+        await notifyRoles(ctx.tenantId, ["OWNER"], {
+          type: "STAFF_ROLE_CHANGED",
+          title: "Team role changed",
+          message: `${updated.name}'s role changed from ${target.role.toLowerCase()} to ${role.toLowerCase()}.`,
+          link: "dashboard/team",
+          entityId: updated.id,
+          excludeUserId: ctx.user.id,
+          payload: { name: updated.name, from: target.role, to: role },
+        });
+        await notifyUser(ctx.tenantId, updated.id, {
+          type: "STAFF_ROLE_CHANGED",
+          title: "Your role was changed",
+          message: `Your role changed from ${target.role.toLowerCase()} to ${role.toLowerCase()}.`,
+          link: "dashboard",
+          entityId: updated.id,
+          payload: { name: updated.name, from: target.role, to: role, self: 1 },
+        });
+
         return NextResponse.json({
           member: {
             id: updated.id,

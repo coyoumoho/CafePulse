@@ -111,6 +111,8 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
   const [mutating, setMutating] = useState(false);
   /** Order number of the checkout confirmation (dismissed by "order more"). */
   const [justPlaced, setJustPlaced] = useState<OrderDTO | null>(null);
+  /** Bill request state — "sent" holds a local cooldown (server dedupes 5 min). */
+  const [billRequest, setBillRequest] = useState<"idle" | "sending" | "sent">("idle");
   /** "menu" (browsing) | "orders" (order status list). */
   const [view, setView] = useState<"menu" | "orders">("menu");
   /** True while a notes input is focused — pauses polling so typing is never clobbered. */
@@ -379,6 +381,35 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
     }
   }
 
+  /* -- request the bill: waiters/managers get an instant BILL_REQUESTED alert -- */
+
+  async function requestBill() {
+    if (billRequest !== "idle") return;
+    setBillRequest("sending");
+    try {
+      const res = await fetch("/api/public/bill-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(tableRef),
+      });
+      if (!res.ok) {
+        toast.error(t("customer.billRequestFailed"));
+        setBillRequest("idle");
+        return;
+      }
+      setBillRequest("sent");
+      toast.success(t("customer.billRequestedTitle"), {
+        description: t("customer.billRequestedDesc"),
+      });
+      // Local cooldown — a guest cannot hammer the button; the server
+      // additionally dedupes the staff alert per table for 5 minutes.
+      window.setTimeout(() => setBillRequest("idle"), 120_000);
+    } catch {
+      toast.error(t("customer.billRequestFailed"));
+      setBillRequest("idle");
+    }
+  }
+
   /* -- category chips: auto-scroll the active chip into view -- */
   useEffect(() => {
     if (!activeCat) return;
@@ -575,18 +606,38 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
               ))}
             </div>
 
-            <Button
-              variant="outline"
-              size="lg"
-              className="h-12 w-full gap-2 rounded-full px-6 text-base font-semibold"
-              onClick={() => {
-                setJustPlaced(null);
-                setView("menu");
-              }}
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              {t("customer.startNewOrder")}
-            </Button>
+            <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
+              <Button
+                variant="outline"
+                size="lg"
+                className="h-12 w-full gap-2 rounded-full px-6 text-base font-semibold"
+                onClick={() => {
+                  setJustPlaced(null);
+                  setView("menu");
+                }}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {t("customer.startNewOrder")}
+              </Button>
+              {/* Request the bill — the staff get a realtime BILL_REQUESTED alert. */}
+              <Button
+                size="lg"
+                disabled={billRequest !== "idle" || sessionOrders.length === 0}
+                className="h-12 w-full gap-2 rounded-full px-6 text-base font-semibold"
+                onClick={() => void requestBill()}
+              >
+                {billRequest === "sent" ? (
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ReceiptText className="h-4 w-4" aria-hidden="true" />
+                )}
+                {billRequest === "sent"
+                  ? t("customer.billRequested")
+                  : billRequest === "sending"
+                    ? t("common.loading")
+                    : t("customer.requestBill")}
+              </Button>
+            </div>
           </section>
         ) : (
           /* ── Menu browser ───────────────────────────────────────────────── */
