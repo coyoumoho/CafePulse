@@ -22,6 +22,7 @@ import {
   History,
   Loader2,
   Pencil,
+  Phone,
   Plus,
   Search,
   Sparkles,
@@ -689,8 +690,19 @@ export function LoyaltyView() {
                               {t(`cloy.tier.${member.tier.toLowerCase()}`)}
                             </Badge>
                           </div>
-                          <p className="truncate text-xs text-muted-foreground" dir="ltr">
-                            {member.email} · {t("loy.joined", { date: formatDate(member.joinedAt, lang) })}
+                          <p
+                            className="flex items-center gap-1.5 truncate text-xs text-muted-foreground"
+                            dir="ltr"
+                          >
+                            {member.phone ? (
+                              <>
+                                <Phone className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                {member.phone}
+                              </>
+                            ) : (
+                              member.email
+                            )}{" · "}
+                            {t("loy.joined", { date: formatDate(member.joinedAt, lang) })}
                           </p>
                         </div>
                       </div>

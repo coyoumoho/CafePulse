@@ -319,6 +319,9 @@ export interface PublicMenuResponse {
     taxRate: number;
     address: string | null;
     phone: string | null;
+    /** Loyalty Integration — points per 1 currency unit of a settled bill, so
+     *  the QR menu can tease exactly how many points this order will earn. */
+    loyaltyPointsPerUnit: number;
   };
   table: {
     id: string;
@@ -1185,6 +1188,9 @@ export interface LoyaltyMemberDTO {
   id: string;
   name: string;
   email: string;
+  /** Loyalty Integration — the guest's wallet phone number (frictionless
+   *  identification; null for email+PIN members). */
+  phone: string | null;
   points: number;
   lifetimePoints: number;
   tier: LoyaltyTierKey;

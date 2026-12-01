@@ -121,7 +121,7 @@ export async function authenticateMember(
   req: Request,
   expectedTenantId?: string
 ): Promise<
-  | { ok: true; user: { id: string; name: string; email: string; tenantId: string; loyaltyPoints: number; loyaltyLifetimePoints: number; visitCount: number; createdAt: Date } }
+  | { ok: true; user: { id: string; name: string; email: string; phone: string | null; tenantId: string; loyaltyPoints: number; loyaltyLifetimePoints: number; visitCount: number; createdAt: Date } }
   | { ok: false; status: 401 | 403; error: string }
 > {
   const header = req.headers.get("authorization") ?? "";
@@ -150,6 +150,7 @@ export async function authenticateMember(
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: user.phone,
       tenantId: user.tenantId ?? "",
       loyaltyPoints: user.loyaltyPoints,
       loyaltyLifetimePoints: user.loyaltyLifetimePoints,
@@ -341,6 +342,7 @@ export interface MemberRow {
   id: string;
   name: string;
   email: string;
+  phone: string | null;
   tenantId: string | null;
   loyaltyPoints: number;
   loyaltyLifetimePoints: number;
@@ -355,6 +357,7 @@ export function toLoyaltyMemberDTO(member: MemberRow): LoyaltyMemberDTO {
     id: member.id,
     name: member.name,
     email: member.email,
+    phone: member.phone,
     points: member.loyaltyPoints,
     lifetimePoints: member.loyaltyLifetimePoints,
     tier: tier.key,

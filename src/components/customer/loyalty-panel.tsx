@@ -26,11 +26,13 @@ import {
   LogOut,
   Minus,
   Percent,
+  Phone,
   Plus,
   Sparkles,
   Star,
   TrendingUp,
   Utensils,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -68,6 +70,8 @@ export interface LoyaltyTableRef {
 
 interface AuthResponse extends LoyaltyProfileResponse {
   token: string;
+  /** Loyalty Integration — phone wallets report whether the wallet was just created. */
+  isNew?: boolean;
 }
 
 /* ------------------------------ useLoyalty ------------------------------ */
@@ -119,15 +123,20 @@ export function useLoyalty(options: {
   }, [storageKey]);
 
   const checkIn = useCallback(
-    async (silent = false): Promise<boolean> => {
-      if (!token) return false;
+    async (silent = false, tokenOverride?: string): Promise<boolean> => {
+      // tokenOverride: freshly-issued token passed straight from authenticate()
+      // / the boot restore — the `token` STATE is still stale inside those
+      // closures (setToken hasn't re-rendered yet), which used to silently
+      // skip the auto check-in on first sign-in.
+      const activeToken = tokenOverride ?? token;
+      if (!activeToken) return false;
       setCheckingIn(true);
       try {
         const res = await fetch("/api/public/loyalty/checkin", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${activeToken}`,
           },
           body: JSON.stringify(tableRef),
         });
@@ -188,6 +197,10 @@ export function useLoyalty(options: {
         setToken(stored);
         applyResponse(data);
         setReady(true);
+        // Cross-device persistence: on a NEW table scan the restored wallet
+        // silently re-checks into THIS table so the sitting's settled bill
+        // accrues points without the guest tapping anything.
+        void checkIn(true, stored);
       } catch {
         if (!cancelled) setReady(true);
       }
@@ -215,10 +228,13 @@ export function useLoyalty(options: {
   }, [options.refreshToken, token, applyResponse]);
 
   const authenticate = useCallback(
-    async (path: "login" | "register", body: Record<string, unknown>): Promise<boolean> => {
+    async (
+      path: "login" | "register" | "phone",
+      body: Record<string, unknown>
+    ): Promise<{ ok: boolean; isNew: boolean }> => {
       if (!slug) {
         toast.error(t("cloy.stillLoading"));
-        return false;
+        return { ok: false, isNew: false };
       }
       setBusy(true);
       try {
@@ -232,7 +248,7 @@ export function useLoyalty(options: {
           | null;
         if (!res.ok || !data?.token) {
           toast.error(data?.error ?? t("cloy.authFailed"));
-          return false;
+          return { ok: false, isNew: false };
         }
         try {
           window.localStorage.setItem(`cp_loyalty_${slug}`, data.token);
@@ -241,12 +257,13 @@ export function useLoyalty(options: {
         }
         setToken(data.token);
         applyResponse(data);
-        // Auto check-in: the guest is clearly sitting at this table.
-        await checkIn(true);
-        return true;
+        // Auto check-in: the guest is clearly sitting at this table (the
+        // fresh token is passed directly — the state closure is stale here).
+        await checkIn(true, data.token);
+        return { ok: true, isNew: data.isNew === true };
       } catch {
         toast.error(t("cloy.authFailed"));
-        return false;
+        return { ok: false, isNew: false };
       } finally {
         setBusy(false);
       }
@@ -255,13 +272,32 @@ export function useLoyalty(options: {
   );
 
   const signIn = useCallback(
-    (email: string, pin: string) => authenticate("login", { email, pin }),
+    async (email: string, pin: string): Promise<boolean> =>
+      (await authenticate("login", { email, pin })).ok,
     [authenticate]
   );
 
   const signUp = useCallback(
-    (name: string, email: string, pin: string) => authenticate("register", { name, email, pin }),
+    async (name: string, email: string, pin: string): Promise<boolean> =>
+      (await authenticate("register", { name, email, pin })).ok,
     [authenticate]
+  );
+
+  // Loyalty Integration — the frictionless phone flow: ONE number opens the
+  // guest's wallet (auto-registered on first use, balance restored on every
+  // later device / table scan) and auto-checks them into this table.
+  const identifyByPhone = useCallback(
+    async (phone: string, name?: string): Promise<boolean> => {
+      const r = await authenticate("phone", { phone, ...(name ? { name } : {}) });
+      if (r.ok) {
+        toast.success(
+          r.isNew ? t("cloy.phoneNewToast") : t("cloy.phoneBackToast"),
+          { description: t("cloy.checkedInToastDesc") }
+        );
+      }
+      return r.ok;
+    },
+    [authenticate, t]
   );
 
   return {
@@ -275,6 +311,7 @@ export function useLoyalty(options: {
     checkingIn,
     signIn,
     signUp,
+    identifyByPhone,
     signOut,
     checkIn,
     lang,
@@ -401,32 +438,49 @@ export function LoyaltyPanel({
     checkingIn,
     signIn,
     signUp,
+    identifyByPhone,
     signOut,
     checkIn,
   } = loyalty;
 
-  const [mode, setMode] = useState<"join" | "signin">("join");
+  // Loyalty Integration — "phone" is the default, frictionless flow: ONE
+  // number opens (or instantly creates) the wallet. Email + PIN remains the
+  // credential-based alternative for members who prefer it.
+  const [mode, setMode] = useState<"phone" | "join" | "signin">("phone");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [pin, setPin] = useState("");
+  const [phoneNumber, setPhoneNumber] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
 
   const isMe =
     profile != null && checkedInMember != null && checkedInMember.id === profile.id;
 
-  /* -- join / sign-in -- */
+  /* -- phone wallet (frictionless) / join / sign-in -- */
 
   if (ready && !token) {
+    const isPhone = mode === "phone";
     return (
       <form
         ref={formRef}
         className="flex h-full flex-col gap-4 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
         onSubmit={async (e) => {
           e.preventDefault();
-          const ok =
-            mode === "join" ? await signUp(name.trim(), email.trim(), pin.trim()) : await signIn(email.trim(), pin.trim());
+          let ok = false;
+          if (mode === "phone") {
+            // ONE number opens the wallet — created automatically on first
+            // use, restored with its full balance on every later visit.
+            ok = await identifyByPhone(phoneNumber.trim(), name.trim() || undefined);
+            if (ok) {
+              setPhoneNumber("");
+              setName("");
+            }
+          } else if (mode === "join") {
+            ok = await signUp(name.trim(), email.trim(), pin.trim());
+          } else {
+            ok = await signIn(email.trim(), pin.trim());
+          }
           if (ok) {
-            setName("");
             setPin("");
             setEmail("");
             onCheckInChanged?.();
@@ -434,56 +488,99 @@ export function LoyaltyPanel({
         }}
       >
         <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-          <Gift className="h-6 w-6" aria-hidden="true" />
+          {isPhone ? (
+            <Phone className="h-6 w-6" aria-hidden="true" />
+          ) : (
+            <Gift className="h-6 w-6" aria-hidden="true" />
+          )}
         </div>
         <div className="space-y-1">
           <h2 className="text-lg font-bold">
-            {mode === "join" ? t("cloy.joinTitle") : t("cloy.signInTitle")}
+            {mode === "phone"
+              ? t("cloy.phoneJoinTitle")
+              : mode === "join"
+                ? t("cloy.joinTitle")
+                : t("cloy.signInTitle")}
           </h2>
-          <p className="text-sm leading-relaxed text-muted-foreground">{t("cloy.joinDesc")}</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {mode === "phone" ? t("cloy.phoneJoinDesc") : t("cloy.joinDesc")}
+          </p>
         </div>
 
-        {mode === "join" ? (
-          <div className="space-y-1.5">
-            <Label htmlFor="loy-name">{t("cloy.memberName")}</Label>
-            <Input
-              id="loy-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              minLength={2}
-              maxLength={60}
-              autoComplete="name"
-            />
-          </div>
-        ) : null}
-        <div className="space-y-1.5">
-          <Label htmlFor="loy-email">{t("common.email")}</Label>
-          <Input
-            id="loy-email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            autoComplete="email"
-            inputMode="email"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="loy-pin">{t("cloy.pinLabel")}</Label>
-          <Input
-            id="loy-pin"
-            value={pin}
-            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-            required
-            inputMode="numeric"
-            pattern="\d{4,6}"
-            placeholder="••••"
-            className="tracking-[0.4em]"
-            autoComplete="off"
-          />
-          <p className="text-xs text-muted-foreground">{t("cloy.pinHint")}</p>
-        </div>
+        {isPhone ? (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor="loy-pname">{t("cloy.phoneNameOptional")}</Label>
+              <Input
+                id="loy-pname"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={60}
+                autoComplete="name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="loy-phone">{t("cloy.phoneLabel")}</Label>
+              <Input
+                id="loy-phone"
+                type="tel"
+                dir="ltr"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                required
+                inputMode="tel"
+                autoComplete="tel"
+                placeholder={t("cloy.phonePlaceholder")}
+                className="tabular-nums"
+              />
+              <p className="text-xs text-muted-foreground">{t("cloy.phoneHint")}</p>
+            </div>
+          </>
+        ) : (
+          <>
+            {mode === "join" ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="loy-name">{t("cloy.memberName")}</Label>
+                <Input
+                  id="loy-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                  minLength={2}
+                  maxLength={60}
+                  autoComplete="name"
+                />
+              </div>
+            ) : null}
+            <div className="space-y-1.5">
+              <Label htmlFor="loy-email">{t("common.email")}</Label>
+              <Input
+                id="loy-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                autoComplete="email"
+                inputMode="email"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="loy-pin">{t("cloy.pinLabel")}</Label>
+              <Input
+                id="loy-pin"
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                required
+                inputMode="numeric"
+                pattern="\d{4,6}"
+                placeholder="••••"
+                className="tracking-[0.4em]"
+                autoComplete="off"
+              />
+              <p className="text-xs text-muted-foreground">{t("cloy.pinHint")}</p>
+            </div>
+          </>
+        )}
 
         <Button type="submit" className="h-11 gap-2 font-bold" disabled={busy}>
           {busy ? (
@@ -491,22 +588,51 @@ export function LoyaltyPanel({
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               {t("common.loading")}
             </>
+          ) : isPhone ? (
+            t("cloy.phoneCta")
           ) : mode === "join" ? (
             t("cloy.joinCta")
           ) : (
             t("cloy.signInCta")
           )}
         </Button>
-        <button
-          type="button"
-          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-          onClick={() => {
-            setMode(mode === "join" ? "signin" : "join");
-            setPin("");
-          }}
-        >
-          {mode === "join" ? t("cloy.switchToSignIn") : t("cloy.switchToJoin")}
-        </button>
+
+        {isPhone ? (
+          <button
+            type="button"
+            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+            onClick={() => {
+              setMode("join");
+              setPhoneNumber("");
+            }}
+          >
+            {t("cloy.switchToEmail")}
+          </button>
+        ) : (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+              onClick={() => {
+                setMode(mode === "join" ? "signin" : "join");
+                setPin("");
+              }}
+            >
+              {mode === "join" ? t("cloy.switchToSignIn") : t("cloy.switchToJoin")}
+            </button>
+            <button
+              type="button"
+              className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+              onClick={() => {
+                setMode("phone");
+                setPin("");
+                setEmail("");
+              }}
+            >
+              {t("cloy.switchToPhone")}
+            </button>
+          </div>
+        )}
 
         {/* A peek at the rewards guests can earn */}
         <RewardCatalogPreview rewards={rewards} currency={currency} lang={lang} pick={pick} t={t} />
@@ -542,8 +668,13 @@ export function LoyaltyPanel({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-lg font-bold">{profile.name}</p>
-            <p className="truncate text-xs text-muted-foreground" dir="ltr">
-              {profile.email}
+            {/* Phone wallets show the guest's number — never the synthesized
+                machine email placeholder. */}
+            <p className="flex items-center gap-1 truncate text-xs text-muted-foreground" dir="ltr">
+              {profile.phone ? (
+                <Phone className="h-3 w-3 shrink-0" aria-hidden="true" />
+              ) : null}
+              {profile.phone ?? profile.email}
             </p>
           </div>
           <TierBadge tier={profile.tier} />
@@ -797,6 +928,104 @@ function RewardCatalogPreview({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------ checkout phone prompt ------------------------------ */
+
+/**
+ * Loyalty Integration — the NON-INTRUSIVE phone prompt in the cart sheet.
+ * Shown to unidentified guests at checkout (their first digital order):
+ * a skippable card that teases the points THIS order would earn, with a
+ * single phone field — submitting it opens (or instantly creates) the
+ * guest's wallet and auto-checks them into this table. Ordering is NEVER
+ * blocked: the guest can dismiss it (X) or simply place the order without it.
+ */
+export function LoyaltyPhonePrompt({
+  loyalty,
+  pointsPreview,
+  onDone,
+}: {
+  loyalty: LoyaltySession;
+  /** Base-tier points THIS order's subtotal would earn at settlement. */
+  pointsPreview: number;
+  /** Called after a successful identification (refresh session + wallet). */
+  onDone: () => void;
+}) {
+  const { t } = useI18n();
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+
+  if (dismissed) return null;
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-dashed border-primary/40 bg-primary/5 p-3">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <Gift className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-primary">
+              {pointsPreview > 0
+                ? t("cloy.promptTitle", { points: pointsPreview })
+                : t("cloy.promptTitlePlain")}
+            </p>
+            <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+              {t("cloy.promptDesc")}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          onClick={() => setDismissed(true)}
+          aria-label={t("cloy.promptSkip")}
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      <form
+        className="flex gap-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          const ok = await loyalty.identifyByPhone(phone.trim());
+          setBusy(false);
+          if (ok) {
+            setPhone("");
+            onDone();
+          }
+        }}
+      >
+        <Input
+          type="tel"
+          dir="ltr"
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          required
+          inputMode="tel"
+          autoComplete="tel"
+          placeholder={t("cloy.phonePlaceholder")}
+          aria-label={t("cloy.phoneLabel")}
+          className="h-9 bg-background tabular-nums"
+          disabled={busy}
+        />
+        <Button
+          type="submit"
+          size="sm"
+          className="h-9 shrink-0 gap-1.5 font-bold"
+          disabled={busy}
+        >
+          {busy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {t("cloy.promptCta")}
+        </Button>
+      </form>
     </div>
   );
 }

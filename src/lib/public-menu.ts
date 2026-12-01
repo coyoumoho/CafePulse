@@ -180,6 +180,9 @@ export async function buildPublicMenuResponse(
       taxRate: table.tenant.taxRate,
       address: table.tenant.address,
       phone: table.tenant.phone,
+      // Loyalty Integration — the earning rate so the QR menu can tease
+      // exactly how many points an order will collect at settlement.
+      loyaltyPointsPerUnit: table.tenant.loyaltyPointsPerUnit,
     },
     table: {
       id: table.id,

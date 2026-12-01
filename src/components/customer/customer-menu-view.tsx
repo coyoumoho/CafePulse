@@ -48,6 +48,7 @@ import { LanguageSwitcher } from "@/components/shared/language-switcher";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import {
   LoyaltyPanel,
+  LoyaltyPhonePrompt,
   RewardPicker,
   previewRewardDiscount,
   rewardSelectable,
@@ -993,14 +994,19 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
                     {loyalty.checkingIn ? t("common.loading") : t("cloy.checkInCta")}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setLoyaltyOpen(true)}
-                    className="flex w-full items-center gap-2 rounded-xl border border-dashed border-primary/40 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/5"
-                  >
-                    <Gift className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {t("cloy.joinBannerCta")}
-                  </button>
+                  /* Loyalty Integration — the non-intrusive phone prompt: enter
+                   * the number and the wallet opens (auto-registered on first
+                   * order). Skippable — ordering is never blocked. */
+                  <LoyaltyPhonePrompt
+                    loyalty={loyalty}
+                    pointsPreview={Math.floor(
+                      subtotal * (tenant.loyaltyPointsPerUnit ?? 0)
+                    )}
+                    onDone={() => {
+                      setLoyaltyRefreshTick((n) => n + 1);
+                      void refreshSession();
+                    }}
+                  />
                 )}
 
                 {/* Phase 8 — checkout-time reward redemption */}

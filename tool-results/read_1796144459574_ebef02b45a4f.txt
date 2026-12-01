@@ -1,0 +1,894 @@
+     1→"use client";
+     2→
+     3→// Customer loyalty wallet (Phase 8) — the guest-facing half of the Digital
+     4→// Loyalty & Rewards program, embedded in the QR menu.
+     5→//
+     6→// useLoyalty(): the member session. The token is a JWT (typ "loyalty") stored
+     7→// in localStorage, scoped per café slug (one wallet per café). Sign-in/sign-up
+     8→// auto-checks the member into the current table's sitting so the settled bill
+     9→// accrues points to them.
+    10→//
+    11→// LoyaltyPanel: the sheet opened from the QR-menu header — join / sign-in
+    12→// forms for guests, and the full wallet for members: balance, tier ladder,
+    13→// visit frequency, check-in state, rewards catalog and ledger history.
+    14→//
+    15→// RewardPicker: the checkout-time redemption control inside the cart sheet —
+    16→// validates affordability + FREE_ITEM presence client-side, previews the
+    17→// discount on the totals, and the server re-validates everything atomically.
+    18→
+    19→import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+    20→import {
+    21→  ArrowUpRight,
+    22→  Check,
+    23→  Coins,
+    24→  Gift,
+    25→  Loader2,
+    26→  LogOut,
+    27→  Minus,
+    28→  Percent,
+    29→  Plus,
+    30→  Sparkles,
+    31→  Star,
+    32→  TrendingUp,
+    33→  Utensils,
+    34→} from "lucide-react";
+    35→import { toast } from "sonner";
+    36→import { Badge } from "@/components/ui/badge";
+    37→import { Button } from "@/components/ui/button";
+    38→import { Card, CardContent } from "@/components/ui/card";
+    39→import { Input } from "@/components/ui/input";
+    40→import { Label } from "@/components/ui/label";
+    41→import { Progress } from "@/components/ui/progress";
+    42→import {
+    43→  Select,
+    44→  SelectContent,
+    45→  SelectItem,
+    46→  SelectTrigger,
+    47→  SelectValue,
+    48→} from "@/components/ui/select";
+    49→import { Separator } from "@/components/ui/separator";
+    50→import { useI18n } from "@/lib/i18n";
+    51→import { formatMoney, formatRelative } from "@/lib/format";
+    52→import { cn } from "@/lib/utils";
+    53→import type {
+    54→  Lang,
+    55→  LoyaltyMemberDTO,
+    56→  LoyaltyProfileResponse,
+    57→  LoyaltyTransactionDTO,
+    58→  RewardDTO,
+    59→} from "@/lib/types";
+    60→
+    61→/* ------------------------------ types ------------------------------ */
+    62→
+    63→export interface LoyaltyTableRef {
+    64→  cafe?: string;
+    65→  table?: number;
+    66→  qrToken?: string;
+    67→}
+    68→
+    69→interface AuthResponse extends LoyaltyProfileResponse {
+    70→  token: string;
+    71→}
+    72→
+    73→/* ------------------------------ useLoyalty ------------------------------ */
+    74→
+    75→/**
+    76→ * The guest's loyalty session for ONE café (keyed by slug in localStorage).
+    77→ * `slug` may arrive late (menu fetch) — the wallet boots once it is known.
+    78→ */
+    79→export function useLoyalty(options: {
+    80→  slug: string | null | undefined;
+    81→  tableRef: LoyaltyTableRef;
+    82→  /** Refetch trigger after redemptions/settlements. */
+    83→  refreshToken?: number;
+    84→}) {
+    85→  const { t, lang } = useI18n();
+    86→  const { slug, tableRef } = options;
+    87→
+    88→  const [ready, setReady] = useState(false);
+    89→  const [token, setToken] = useState<string | null>(null);
+    90→  const [profile, setProfile] = useState<LoyaltyMemberDTO | null>(null);
+    91→  const [rewards, setRewards] = useState<RewardDTO[]>([]);
+    92→  const [transactions, setTransactions] = useState<LoyaltyTransactionDTO[]>([]);
+    93→  const [affordable, setAffordable] = useState<string[]>([]);
+    94→  const [busy, setBusy] = useState(false);
+    95→  const [checkingIn, setCheckingIn] = useState(false);
+    96→
+    97→  const storageKey = slug ? `cp_loyalty_${slug}` : null;
+    98→
+    99→  const applyResponse = useCallback((data: LoyaltyProfileResponse) => {
+   100→    setProfile(data.profile);
+   101→    setRewards(data.rewards);
+   102→    setTransactions(data.transactions);
+   103→    setAffordable(data.affordableRewardIds);
+   104→  }, []);
+   105→
+   106→  const signOut = useCallback(() => {
+   107→    if (storageKey) {
+   108→      try {
+   109→        window.localStorage.removeItem(storageKey);
+   110→      } catch {
+   111→        // storage unavailable — ignore
+   112→      }
+   113→    }
+   114→    setToken(null);
+   115→    setProfile(null);
+   116→    setRewards([]);
+   117→    setTransactions([]);
+   118→    setAffordable([]);
+   119→  }, [storageKey]);
+   120→
+   121→  const checkIn = useCallback(
+   122→    async (silent = false): Promise<boolean> => {
+   123→      if (!token) return false;
+   124→      setCheckingIn(true);
+   125→      try {
+   126→        const res = await fetch("/api/public/loyalty/checkin", {
+   127→          method: "POST",
+   128→          headers: {
+   129→            "Content-Type": "application/json",
+   130→            Authorization: `Bearer ${token}`,
+   131→          },
+   132→          body: JSON.stringify(tableRef),
+   133→        });
+   134→        if (!res.ok) {
+   135→          if (!silent) {
+   136→            const data = (await res.json().catch(() => null)) as { error?: string } | null;
+   137→            toast.error(data?.error ?? t("cloy.checkInFailed"));
+   138→          }
+   139→          return false;
+   140→        }
+   141→        if (!silent) {
+   142→          toast.success(t("cloy.checkedInToast"), {
+   143→            description: t("cloy.checkedInToastDesc"),
+   144→          });
+   145→        }
+   146→        return true;
+   147→      } catch {
+   148→        if (!silent) toast.error(t("cloy.checkInFailed"));
+   149→        return false;
+   150→      } finally {
+   151→        setCheckingIn(false);
+   152→      }
+   153→    },
+   154→    [token, tableRef, t]
+   155→  );
+   156→
+   157→  // Boot: restore the stored wallet once the café slug is known.
+   158→  useEffect(() => {
+   159→    if (!storageKey) return;
+   160→    let cancelled = false;
+   161→    void (async () => {
+   162→      let stored: string | null = null;
+   163→      try {
+   164→        stored = window.localStorage.getItem(storageKey);
+   165→      } catch {
+   166→        stored = null;
+   167→      }
+   168→      if (!stored) {
+   169→        if (!cancelled) setReady(true);
+   170→        return;
+   171→      }
+   172→      try {
+   173→        const res = await fetch("/api/public/loyalty/profile", {
+   174→          headers: { Authorization: `Bearer ${stored}` },
+   175→        });
+   176→        if (!res.ok) {
+   177→          // Expired/revoked wallet — drop it.
+   178→          try {
+   179→            window.localStorage.removeItem(storageKey);
+   180→          } catch {
+   181→            // ignore
+   182→          }
+   183→          if (!cancelled) setReady(true);
+   184→          return;
+   185→        }
+   186→        const data = (await res.json()) as LoyaltyProfileResponse;
+   187→        if (cancelled) return;
+   188→        setToken(stored);
+   189→        applyResponse(data);
+   190→        setReady(true);
+   191→      } catch {
+   192→        if (!cancelled) setReady(true);
+   193→      }
+   194→    })();
+   195→    return () => {
+   196→      cancelled = true;
+   197→    };
+   198→  }, [storageKey, applyResponse]);
+   199→
+   200→  // Refresh the wallet when the caller bumps refreshToken (post-checkout).
+   201→  useEffect(() => {
+   202→    if (!token) return;
+   203→    void (async () => {
+   204→      try {
+   205→        const res = await fetch("/api/public/loyalty/profile", {
+   206→          headers: { Authorization: `Bearer ${token}` },
+   207→        });
+   208→        if (res.ok) {
+   209→          applyResponse((await res.json()) as LoyaltyProfileResponse);
+   210→        }
+   211→      } catch {
+   212→        // transient — keep the last known wallet
+   213→      }
+   214→    })();
+   215→  }, [options.refreshToken, token, applyResponse]);
+   216→
+   217→  const authenticate = useCallback(
+   218→    async (path: "login" | "register", body: Record<string, unknown>): Promise<boolean> => {
+   219→      if (!slug) {
+   220→        toast.error(t("cloy.stillLoading"));
+   221→        return false;
+   222→      }
+   223→      setBusy(true);
+   224→      try {
+   225→        const res = await fetch(`/api/public/loyalty/${path}`, {
+   226→          method: "POST",
+   227→          headers: { "Content-Type": "application/json" },
+   228→          body: JSON.stringify({ cafe: slug, ...body }),
+   229→        });
+   230→        const data = (await res.json().catch(() => null)) as
+   231→          | (AuthResponse & { error?: string })
+   232→          | null;
+   233→        if (!res.ok || !data?.token) {
+   234→          toast.error(data?.error ?? t("cloy.authFailed"));
+   235→          return false;
+   236→        }
+   237→        try {
+   238→          window.localStorage.setItem(`cp_loyalty_${slug}`, data.token);
+   239→        } catch {
+   240→          // storage unavailable — the session lives until reload
+   241→        }
+   242→        setToken(data.token);
+   243→        applyResponse(data);
+   244→        // Auto check-in: the guest is clearly sitting at this table.
+   245→        await checkIn(true);
+   246→        return true;
+   247→      } catch {
+   248→        toast.error(t("cloy.authFailed"));
+   249→        return false;
+   250→      } finally {
+   251→        setBusy(false);
+   252→      }
+   253→    },
+   254→    [slug, t, applyResponse, checkIn]
+   255→  );
+   256→
+   257→  const signIn = useCallback(
+   258→    (email: string, pin: string) => authenticate("login", { email, pin }),
+   259→    [authenticate]
+   260→  );
+   261→
+   262→  const signUp = useCallback(
+   263→    (name: string, email: string, pin: string) => authenticate("register", { name, email, pin }),
+   264→    [authenticate]
+   265→  );
+   266→
+   267→  return {
+   268→    ready,
+   269→    token,
+   270→    profile,
+   271→    rewards,
+   272→    transactions,
+   273→    affordable,
+   274→    busy,
+   275→    checkingIn,
+   276→    signIn,
+   277→    signUp,
+   278→    signOut,
+   279→    checkIn,
+   280→    lang,
+   281→  };
+   282→}
+   283→
+   284→export type LoyaltySession = ReturnType<typeof useLoyalty>;
+   285→
+   286→/* ------------------------------ tier badges ------------------------------ */
+   287→
+   288→const TIER_STYLES: Record<LoyaltyMemberDTO["tier"], string> = {
+   289→  BRONZE: "bg-amber-700/10 text-amber-800 dark:text-amber-300 border-amber-700/30",
+   290→  SILVER: "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-400/40",
+   291→  GOLD: "bg-yellow-500/15 text-yellow-700 dark:text-yellow-400 border-yellow-500/40",
+   292→  PLATINUM: "bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/40",
+   293→};
+   294→
+   295→const TIER_ICONS: Record<LoyaltyMemberDTO["tier"], typeof Star> = {
+   296→  BRONZE: Star,
+   297→  SILVER: Star,
+   298→  GOLD: Sparkles,
+   299→  PLATINUM: Sparkles,
+   300→};
+   301→
+   302→export function TierBadge({ tier }: { tier: LoyaltyMemberDTO["tier"] }) {
+   303→  const { t } = useI18n();
+   304→  const Icon = TIER_ICONS[tier];
+   305→  return (
+   306→    <Badge variant="outline" className={cn("gap-1 font-semibold", TIER_STYLES[tier])}>
+   307→      <Icon className="h-3 w-3" aria-hidden="true" />
+   308→      {t(`cloy.tier.${tier.toLowerCase()}`)}
+   309→    </Badge>
+   310→  );
+   311→}
+   312→
+   313→/* ------------------------------ reward presentation ------------------------------ */
+   314→
+   315→export function rewardBadgeLabel(
+   316→  reward: Pick<RewardDTO, "type" | "value" | "menuItemName">,
+   317→  t: (key: string, vars?: Record<string, string | number>) => string
+   318→): string {
+   319→  switch (reward.type) {
+   320→    case "PERCENT_DISCOUNT":
+   321→      return t("cloy.percentBadge", { value: reward.value });
+   322→    case "AMOUNT_OFF":
+   323→      return t("cloy.amountBadge", { value: reward.value });
+   324→    case "FREE_ITEM":
+   325→      return t("cloy.freeItemBadge", { item: reward.menuItemName ?? "" });
+   326→  }
+   327→}
+   328→
+   329→function RewardTypeIcon({ type }: { type: RewardDTO["type"] }) {
+   330→  if (type === "PERCENT_DISCOUNT") return <Percent className="h-4 w-4" aria-hidden="true" />;
+   331→  if (type === "AMOUNT_OFF") return <Coins className="h-4 w-4" aria-hidden="true" />;
+   332→  return <Gift className="h-4 w-4" aria-hidden="true" />;
+   333→}
+   334→
+   335→/**
+   336→ * Client-side PREVIEW of a reward's discount on the current cart (the server
+   337→ * re-validates + margin-clamps atomically at checkout).
+   338→ */
+   339→export function previewRewardDiscount(
+   340→  reward: RewardDTO,
+   341→  lines: { menuItemId: string; price: number; qty: number }[]
+   342→): number {
+   343→  const subtotal = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
+   344→  if (subtotal < reward.minSubtotal) return 0;
+   345→  switch (reward.type) {
+   346→    case "PERCENT_DISCOUNT": {
+   347→      let d = (subtotal * reward.value) / 100;
+   348→      if (reward.maxDiscountAmount != null && reward.maxDiscountAmount > 0) {
+   349→        d = Math.min(d, reward.maxDiscountAmount);
+   350→      }
+   351→      return Math.min(d, subtotal);
+   352→    }
+   353→    case "AMOUNT_OFF":
+   354→      return Math.min(reward.value, subtotal);
+   355→    case "FREE_ITEM": {
+   356→      const target = lines.find((l) => l.menuItemId === reward.menuItemId);
+   357→      return target ? target.price : 0;
+   358→    }
+   359→  }
+   360→}
+   361→
+   362→/** True when the reward can be selected for THIS cart right now. */
+   363→export function rewardSelectable(
+   364→  reward: RewardDTO,
+   365→  pointsBalance: number,
+   366→  lines: { menuItemId: string; price: number; qty: number }[]
+   367→): { ok: boolean; reason: "points" | "minSubtotal" | "item" | null } {
+   368→  if (pointsBalance < reward.pointsCost) return { ok: false, reason: "points" };
+   369→  const subtotal = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
+   370→  if (subtotal < reward.minSubtotal) return { ok: false, reason: "minSubtotal" };
+   371→  if (reward.type === "FREE_ITEM" && !lines.some((l) => l.menuItemId === reward.menuItemId)) {
+   372→    return { ok: false, reason: "item" };
+   373→  }
+   374→  return { ok: true, reason: null };
+   375→}
+   376→
+   377→/* ------------------------------ the wallet panel ------------------------------ */
+   378→
+   379→export function LoyaltyPanel({
+   380→  loyalty,
+   381→  currency,
+   382→  checkedInMember,
+   383→  onCheckInChanged,
+   384→}: {
+   385→  loyalty: LoyaltySession;
+   386→  currency: string;
+   387→  /** Who is currently earning THIS table's points (from the live session payload). */
+   388→  checkedInMember: { id: string; name: string } | null;
+   389→  /** Called after check-in so the caller re-pulls the shared session payload. */
+   390→  onCheckInChanged?: () => void;
+   391→}) {
+   392→  const { t, lang, pick } = useI18n();
+   393→  const {
+   394→    ready,
+   395→    token,
+   396→    profile,
+   397→    rewards,
+   398→    transactions,
+   399→    affordable,
+   400→    busy,
+   401→    checkingIn,
+   402→    signIn,
+   403→    signUp,
+   404→    signOut,
+   405→    checkIn,
+   406→  } = loyalty;
+   407→
+   408→  const [mode, setMode] = useState<"join" | "signin">("join");
+   409→  const [name, setName] = useState("");
+   410→  const [email, setEmail] = useState("");
+   411→  const [pin, setPin] = useState("");
+   412→  const formRef = useRef<HTMLFormElement>(null);
+   413→
+   414→  const isMe =
+   415→    profile != null && checkedInMember != null && checkedInMember.id === profile.id;
+   416→
+   417→  /* -- join / sign-in -- */
+   418→
+   419→  if (ready && !token) {
+   420→    return (
+   421→      <form
+   422→        ref={formRef}
+   423→        className="flex h-full flex-col gap-4 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+   424→        onSubmit={async (e) => {
+   425→          e.preventDefault();
+   426→          const ok =
+   427→            mode === "join" ? await signUp(name.trim(), email.trim(), pin.trim()) : await signIn(email.trim(), pin.trim());
+   428→          if (ok) {
+   429→            setName("");
+   430→            setPin("");
+   431→            setEmail("");
+   432→            onCheckInChanged?.();
+   433→          }
+   434→        }}
+   435→      >
+   436→        <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+   437→          <Gift className="h-6 w-6" aria-hidden="true" />
+   438→        </div>
+   439→        <div className="space-y-1">
+   440→          <h2 className="text-lg font-bold">
+   441→            {mode === "join" ? t("cloy.joinTitle") : t("cloy.signInTitle")}
+   442→          </h2>
+   443→          <p className="text-sm leading-relaxed text-muted-foreground">{t("cloy.joinDesc")}</p>
+   444→        </div>
+   445→
+   446→        {mode === "join" ? (
+   447→          <div className="space-y-1.5">
+   448→            <Label htmlFor="loy-name">{t("cloy.memberName")}</Label>
+   449→            <Input
+   450→              id="loy-name"
+   451→              value={name}
+   452→              onChange={(e) => setName(e.target.value)}
+   453→              required
+   454→              minLength={2}
+   455→              maxLength={60}
+   456→              autoComplete="name"
+   457→            />
+   458→          </div>
+   459→        ) : null}
+   460→        <div className="space-y-1.5">
+   461→          <Label htmlFor="loy-email">{t("common.email")}</Label>
+   462→          <Input
+   463→            id="loy-email"
+   464→            type="email"
+   465→            value={email}
+   466→            onChange={(e) => setEmail(e.target.value)}
+   467→            required
+   468→            autoComplete="email"
+   469→            inputMode="email"
+   470→          />
+   471→        </div>
+   472→        <div className="space-y-1.5">
+   473→          <Label htmlFor="loy-pin">{t("cloy.pinLabel")}</Label>
+   474→          <Input
+   475→            id="loy-pin"
+   476→            value={pin}
+   477→            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+   478→            required
+   479→            inputMode="numeric"
+   480→            pattern="\d{4,6}"
+   481→            placeholder="••••"
+   482→            className="tracking-[0.4em]"
+   483→            autoComplete="off"
+   484→          />
+   485→          <p className="text-xs text-muted-foreground">{t("cloy.pinHint")}</p>
+   486→        </div>
+   487→
+   488→        <Button type="submit" className="h-11 gap-2 font-bold" disabled={busy}>
+   489→          {busy ? (
+   490→            <>
+   491→              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+   492→              {t("common.loading")}
+   493→            </>
+   494→          ) : mode === "join" ? (
+   495→            t("cloy.joinCta")
+   496→          ) : (
+   497→            t("cloy.signInCta")
+   498→          )}
+   499→        </Button>
+   500→        <button
+   501→          type="button"
+   502→          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+   503→          onClick={() => {
+   504→            setMode(mode === "join" ? "signin" : "join");
+   505→            setPin("");
+   506→          }}
+   507→        >
+   508→          {mode === "join" ? t("cloy.switchToSignIn") : t("cloy.switchToJoin")}
+   509→        </button>
+   510→
+   511→        {/* A peek at the rewards guests can earn */}
+   512→        <RewardCatalogPreview rewards={rewards} currency={currency} lang={lang} pick={pick} t={t} />
+   513→      </form>
+   514→    );
+   515→  }
+   516→
+   517→  if (!profile) {
+   518→    return (
+   519→      <div className="flex h-full items-center justify-center p-8">
+   520→        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" />
+   521→      </div>
+   522→    );
+   523→  }
+   524→
+   525→  /* -- the wallet -- */
+   526→
+   527→  const progress =
+   528→    profile.nextTier && profile.nextTierThreshold
+   529→      ? Math.min(
+   530→          100,
+   531→          Math.max(
+   532→            2,
+   533→            (profile.lifetimePoints / profile.nextTierThreshold) * 100
+   534→          )
+   535→        )
+   536→      : 100;
+   537→
+   538→  return (
+   539→    <div className="custom-scrollbar flex h-full flex-col gap-0 overflow-y-auto">
+   540→      {/* Header card: identity + balance */}
+   541→      <div className="space-y-3 border-b bg-gradient-to-b from-primary/10 to-transparent p-5">
+   542→        <div className="flex items-start justify-between gap-3">
+   543→          <div className="min-w-0">
+   544→            <p className="truncate text-lg font-bold">{profile.name}</p>
+   545→            <p className="truncate text-xs text-muted-foreground" dir="ltr">
+   546→              {profile.email}
+   547→            </p>
+   548→          </div>
+   549→          <TierBadge tier={profile.tier} />
+   550→        </div>
+   551→
+   552→        <div className="flex items-end gap-2">
+   553→          <span className="text-4xl font-extrabold tabular-nums tracking-tight text-primary">
+   554→            {profile.points}
+   555→          </span>
+   556→          <span className="pb-1.5 text-sm font-medium text-muted-foreground">
+   557→            {t("cloy.pointsUnit")}
+   558→          </span>
+   559→        </div>
+   560→        <p className="text-xs text-muted-foreground">
+   561→          {t("cloy.tierMultiplierHint", {
+   562→            tier: t(`cloy.tier.${profile.tier.toLowerCase()}`),
+   563→            mult: profile.tierMultiplier,
+   564→          })}
+   565→        </p>
+   566→
+   567→        {profile.nextTier ? (
+   568→          <div className="space-y-1.5">
+   569→            <Progress value={progress} className="h-2" />
+   570→            <p className="text-xs font-medium text-muted-foreground">
+   571→              {t("cloy.nextTier", {
+   572→                points: profile.pointsToNextTier,
+   573→                tier: t(`cloy.tier.${profile.nextTier.toLowerCase()}`),
+   574→              })}
+   575→            </p>
+   576→          </div>
+   577→        ) : (
+   578→          <p className="flex items-center gap-1.5 text-xs font-semibold text-primary">
+   579→            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+   580→            {t("cloy.maxTier")}
+   581→          </p>
+   582→        )}
+   583→
+   584→        <div className="grid grid-cols-2 gap-2">
+   585→          <div className="rounded-xl border bg-card p-2.5 text-center">
+   586→            <p className="text-xl font-bold tabular-nums">{profile.visitCount}</p>
+   587→            <p className="text-[11px] text-muted-foreground">{t("cloy.visits")}</p>
+   588→          </div>
+   589→          <div className="rounded-xl border bg-card p-2.5 text-center">
+   590→            <p className="text-xl font-bold tabular-nums">{profile.lifetimePoints}</p>
+   591→            <p className="text-[11px] text-muted-foreground">{t("cloy.lifetime")}</p>
+   592→          </div>
+   593→        </div>
+   594→      </div>
+   595→
+   596→      {/* Check-in state for THIS table */}
+   597→      <div className="p-4 pb-0">
+   598→        {isMe ? (
+   599→          <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+   600→            <Check className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+   601→            {t("cloy.checkedInHere")}
+   602→          </div>
+   603→        ) : checkedInMember ? (
+   604→          <div className="flex items-center gap-2.5 rounded-xl border bg-muted/50 px-3.5 py-3 text-sm">
+   605→            <Star className="h-4.5 w-4.5 shrink-0 text-primary" aria-hidden="true" />
+   606→            <span className="text-muted-foreground">
+   607→              {t("cloy.otherCheckedIn", { name: checkedInMember.name })}
+   608→            </span>
+   609→          </div>
+   610→        ) : (
+   611→          <Button
+   612→            variant="outline"
+   613→            className="h-11 w-full gap-2 font-semibold"
+   614→            disabled={checkingIn}
+   615→            onClick={async () => {
+   616→              const ok = await checkIn();
+   617→              if (ok) onCheckInChanged?.();
+   618→            }}
+   619→          >
+   620→            {checkingIn ? (
+   621→              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+   622→            ) : (
+   623→              <Utensils className="h-4 w-4" aria-hidden="true" />
+   624→            )}
+   625→            {t("cloy.checkInCta")}
+   626→          </Button>
+   627→        )}
+   628→      </div>
+   629→
+   630→      {/* Rewards catalog */}
+   631→      <div className="space-y-3 p-4 pb-0">
+   632→        <h3 className="flex items-center gap-2 text-sm font-bold">
+   633→          <Gift className="h-4 w-4 text-primary" aria-hidden="true" />
+   634→          {t("cloy.rewardsTitle")}
+   635→        </h3>
+   636→        {rewards.length === 0 ? (
+   637→          <p className="text-sm text-muted-foreground">{t("cloy.noRewards")}</p>
+   638→        ) : (
+   639→          <div className="space-y-2">
+   640→            {rewards.map((reward) => {
+   641→              const canAfford = affordable.includes(reward.id);
+   642→              return (
+   643→                <div
+   644→                  key={reward.id}
+   645→                  className={cn(
+   646→                    "flex items-start gap-3 rounded-xl border bg-card p-3 shadow-sm",
+   647→                    !canAfford && "opacity-70"
+   648→                  )}
+   649→                >
+   650→                  <div
+   651→                    className={cn(
+   652→                      "flex size-9 shrink-0 items-center justify-center rounded-lg",
+   653→                      canAfford
+   654→                        ? "bg-primary/10 text-primary"
+   655→                        : "bg-muted text-muted-foreground"
+   656→                    )}
+   657→                  >
+   658→                    <RewardTypeIcon type={reward.type} />
+   659→                  </div>
+   660→                  <div className="min-w-0 flex-1">
+   661→                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+   662→                      <p className="truncate text-sm font-semibold">{pick(reward, "name")}</p>
+   663→                      <Badge
+   664→                        variant="outline"
+   665→                        className={cn(
+   666→                          "shrink-0 tabular-nums",
+   667→                          canAfford
+   668→                            ? "border-primary/40 bg-primary/5 text-primary"
+   669→                            : "text-muted-foreground"
+   670→                        )}
+   671→                      >
+   672→                        {t("cloy.pointsCost", { points: reward.pointsCost })}
+   673→                      </Badge>
+   674→                    </div>
+   675→                    {pick(reward, "description") ? (
+   676→                      <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-muted-foreground">
+   677→                        {pick(reward, "description")}
+   678→                      </p>
+   679→                    ) : null}
+   680→                    {reward.minSubtotal > 0 ? (
+   681→                      <p className="mt-1 text-[11px] text-muted-foreground">
+   682→                        {t("cloy.minSubtotal", {
+   683→                          amount: formatMoney(reward.minSubtotal, currency, lang),
+   684→                        })}
+   685→                      </p>
+   686→                    ) : null}
+   687→                  </div>
+   688→                </div>
+   689→              );
+   690→            })}
+   691→          </div>
+   692→        )}
+   693→        <p className="text-[11px] leading-relaxed text-muted-foreground">
+   694→          {t("cloy.redeemHint")}
+   695→        </p>
+   696→      </div>
+   697→
+   698→      {/* Ledger history */}
+   699→      {transactions.length > 0 ? (
+   700→        <div className="space-y-2.5 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+   701→          <h3 className="flex items-center gap-2 text-sm font-bold">
+   702→            <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+   703→            {t("cloy.historyTitle")}
+   704→          </h3>
+   705→          <div className="space-y-1.5">
+   706→            {transactions.slice(0, 10).map((tx) => (
+   707→              <div
+   708→                key={tx.id}
+   709→                className="flex items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2"
+   710→              >
+   711→                <div className="flex min-w-0 items-center gap-2.5">
+   712→                  <span
+   713→                    className={cn(
+   714→                      "flex size-7 shrink-0 items-center justify-center rounded-full",
+   715→                      tx.points >= 0
+   716→                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+   717→                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+   718→                    )}
+   719→                  >
+   720→                    {tx.points >= 0 ? (
+   721→                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+   722→                    ) : (
+   723→                      <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+   724→                    )}
+   725→                  </span>
+   726→                  <div className="min-w-0">
+   727→                    <p className="truncate text-xs font-semibold">
+   728→                      {tx.kind === "ACCRUAL"
+   729→                        ? t("cloy.accrualLabel")
+   730→                        : tx.kind === "REDEMPTION"
+   731→                          ? t("cloy.redemptionLabel", { name: tx.rewardName ?? "" })
+   732→                          : t("cloy.adjustmentLabel")}
+   733→                    </p>
+   734→                    <p className="text-[11px] text-muted-foreground">
+   735→                      {formatRelative(tx.createdAt, lang)}
+   736→                    </p>
+   737→                  </div>
+   738→                </div>
+   739→                <span
+   740→                  className={cn(
+   741→                    "shrink-0 text-sm font-bold tabular-nums",
+   742→                    tx.points >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+   743→                  )}
+   744→                  dir="ltr"
+   745→                >
+   746→                  {tx.points >= 0 ? "+" : ""}
+   747→                  {tx.points}
+   748→                </span>
+   749→              </div>
+   750→            ))}
+   751→          </div>
+   752→        </div>
+   753→      ) : null}
+   754→
+   755→      <div className="mt-auto border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+   756→        <Button
+   757→          variant="ghost"
+   758→          className="w-full gap-2 text-muted-foreground hover:text-destructive"
+   759→          onClick={() => signOut()}
+   760→        >
+   761→          <LogOut className="h-4 w-4" aria-hidden="true" />
+   762→          {t("common.signOut")}
+   763→        </Button>
+   764→      </div>
+   765→    </div>
+   766→  );
+   767→}
+   768→
+   769→/** Rewards teaser shown on the join / sign-in form. */
+   770→function RewardCatalogPreview({
+   771→  rewards,
+   772→  currency,
+   773→  lang,
+   774→  pick,
+   775→  t,
+   776→}: {
+   777→  rewards: RewardDTO[];
+   778→  currency: string;
+   779→  lang: Lang;
+   780→  pick: (obj: object | null | undefined, base: string) => string;
+   781→  t: (key: string, vars?: Record<string, string | number>) => string;
+   782→}) {
+   783→  if (rewards.length === 0) return null;
+   784→  return (
+   785→    <div className="mt-2 space-y-2 rounded-xl border border-dashed bg-muted/30 p-3">
+   786→      <p className="flex items-center gap-1.5 text-xs font-bold text-muted-foreground">
+   787→        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+   788→        {t("cloy.earnPreview")}
+   789→      </p>
+   790→      <div className="space-y-1">
+   791→        {rewards.slice(0, 4).map((reward) => (
+   792→          <div key={reward.id} className="flex items-center justify-between gap-2 text-xs">
+   793→            <span className="min-w-0 truncate font-medium">{pick(reward, "name")}</span>
+   794→            <span className="shrink-0 tabular-nums text-muted-foreground">
+   795→              {t("cloy.pointsCost", { points: reward.pointsCost })}
+   796→            </span>
+   797→          </div>
+   798→        ))}
+   799→      </div>
+   800→    </div>
+   801→  );
+   802→}
+   803→
+   804→/* ------------------------------ checkout reward picker ------------------------------ */
+   805→
+   806→/**
+   807→ * The in-cart redemption control: a select of the member's redeemable
+   808→ * rewards (affordability + FREE_ITEM presence validated client-side; the
+   809→ * server re-validates and margin-clamps atomically at checkout).
+   810→ */
+   811→export function RewardPicker({
+   812→  loyalty,
+   813→  cartLines,
+   814→  currency,
+   815→  selectedRewardId,
+   816→  onSelect,
+   817→}: {
+   818→  loyalty: LoyaltySession;
+   819→  cartLines: { menuItemId: string; price: number; qty: number }[];
+   820→  currency: string;
+   821→  selectedRewardId: string | null;
+   822→  onSelect: (rewardId: string | null) => void;
+   823→}) {
+   824→  const { t, lang, pick } = useI18n();
+   825→  const { profile, rewards } = loyalty;
+   826→
+   827→  const options = useMemo(() => {
+   828→    return rewards.map((reward) => ({
+   829→      reward,
+   830→      ...rewardSelectable(reward, profile?.points ?? 0, cartLines),
+   831→    }));
+   832→  }, [rewards, profile?.points, cartLines]);
+   833→
+   834→  if (!profile) return null;
+   835→  const selected = options.find((o) => o.reward.id === selectedRewardId);
+   836→
+   837→  return (
+   838→    <div className="space-y-2 rounded-xl border border-primary/25 bg-primary/5 p-3">
+   839→      <div className="flex items-center justify-between gap-2">
+   840→        <Label className="flex items-center gap-1.5 text-xs font-semibold text-primary">
+   841→          <Gift className="h-3.5 w-3.5" aria-hidden="true" />
+   842→          {t("cloy.rewardPicker")}
+   843→        </Label>
+   844→        <span className="text-[11px] font-semibold tabular-nums text-primary">
+   845→          {t("cloy.yourBalance", { points: profile.points })}
+   846→        </span>
+   847→      </div>
+   848→      <Select
+   849→        value={selectedRewardId ?? "none"}
+   850→        onValueChange={(v) => onSelect(v === "none" ? null : v)}
+   851→      >
+   852→        <SelectTrigger className="h-9 bg-background text-sm" aria-label={t("cloy.rewardPicker")}>
+   853→          <SelectValue />
+   854→        </SelectTrigger>
+   855→        <SelectContent>
+   856→          <SelectItem value="none">{t("cloy.noReward")}</SelectItem>
+   857→          {options.map(({ reward, ok, reason }) => (
+   858→            <SelectItem
+   859→              key={reward.id}
+   860→              value={reward.id}
+   861→              disabled={!ok}
+   862→              className="text-sm"
+   863→            >
+   864→              <span className="flex w-full items-center justify-between gap-3">
+   865→                <span className="min-w-0 truncate">
+   866→                  {pick(reward, "name")}
+   867→                  {reason === "item" ? (
+   868→                    <span className="text-[11px] text-muted-foreground">
+   869→                      {" "}
+   870→                      · {t("cloy.freeItemNeeds", { item: reward.menuItemName ?? "" })}
+   871→                    </span>
+   872→                  ) : null}
+   873→                </span>
+   874→                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+   875→                  {reason === "points"
+   876→                    ? t("cloy.needMorePoints", {
+   877→                        points: reward.pointsCost - (profile?.points ?? 0),
+   878→                      })
+   879→                    : t("cloy.pointsCost", { points: reward.pointsCost })}
+   880→                </span>
+   881→              </span>
+   882→            </SelectItem>
+   883→          ))}
+   884→        </SelectContent>
+   885→      </Select>
+   886→      {selected?.ok ? (
+   887→        <p className="text-[11px] leading-snug text-muted-foreground">
+   888→          {t("cloy.discountPreviewNote")}
+   889→        </p>
+   890→      ) : null}
+   891→    </div>
+   892→  );
+   893→}
+   894→

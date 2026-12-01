@@ -85,11 +85,20 @@ model User {
   // BEFORE this epoch is dead on its very next request — true IMMEDIATE
   // session revocation across all other devices, not just at refresh time.
   sessionsRevokedAt     DateTime?
+  // Loyalty Integration — guest wallet identifier. Guests type their mobile
+  // number on the QR menu and a wallet is assigned AUTOMATICALLY (frictionless
+  // join); on any later device / table scan the SAME number restores the same
+  // wallet (balance persists by phone). Unique per café workspace.
+  phone                String?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   refreshTokens RefreshToken[]
   notifications Notification[]
   loyaltyTransactions LoyaltyTransaction[]
+
+  // One phone number maps to ONE wallet per café (staff rows keep phone NULL —
+  // SQLite treats NULLs as distinct, so they never conflict).
+  @@unique([tenantId, phone])
 }
 
 model RefreshToken {
