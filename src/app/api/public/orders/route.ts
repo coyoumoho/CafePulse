@@ -309,6 +309,8 @@ export async function POST(req: Request): Promise<Response> {
           paymentStatus: "UNPAID",
           total,
           itemsJson: JSON.stringify(snapshot),
+          // Phase 7 — guest self-ordered via the QR menu (attribution).
+          createdBySource: "CUSTOMER",
         },
       });
 

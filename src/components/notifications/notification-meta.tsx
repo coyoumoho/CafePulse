@@ -134,6 +134,8 @@ export function resolvePayloadVars(
 function titleKeyOf(n: NotificationDTO): string {
   if (n.type === "STAFF_ROLE_CHANGED" && n.payload.self) return `notif.${n.type}.titleSelf`;
   if (n.type === "TRIAL_EXPIRING" && Number(n.payload.days) <= 0) return `notif.${n.type}.titleEnded`;
+  // Phase 7 — waiter-entered orders carry the entering staff member.
+  if (n.type === "ORDER_NEW" && n.payload.waiter !== undefined) return `notif.${n.type}.titleStaff`;
   return `notif.${n.type}.title`;
 }
 
@@ -151,6 +153,8 @@ function messageKeyOf(n: NotificationDTO): string {
   }
   if (type === "STAFF_ROLE_CHANGED" && n.payload.self) return `notif.${type}.messageSelf`;
   if (type === "TRIAL_EXPIRING" && Number(n.payload.days) <= 0) return `notif.${type}.messageEnded`;
+  // Phase 7 — waiter-entered orders carry the entering staff member.
+  if (type === "ORDER_NEW" && n.payload.waiter !== undefined) return `notif.${type}.messageStaff`;
   return `notif.${type}.message`;
 }
 

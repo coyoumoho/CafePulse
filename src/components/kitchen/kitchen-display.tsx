@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Sparkles,
   Timer,
+  UserRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -663,6 +664,14 @@ function KitchenOrderCard({
           {formatRelative(order.createdAt, lang)}
         </span>
       </div>
+
+      {/* Phase 7 — waiter-assisted orders carry the entering staff member. */}
+      {order.createdBy === "STAFF" && order.createdByName ? (
+        <p className="-mt-1.5 inline-flex w-fit items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary">
+          <UserRound className="h-3 w-3" aria-hidden="true" />
+          {t("kds.byStaff", { name: order.createdByName })}
+        </p>
+      ) : null}
 
       <ul className="space-y-1.5 border-t pt-3">
         {order.items.map((item, index) => (

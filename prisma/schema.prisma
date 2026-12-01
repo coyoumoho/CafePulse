@@ -207,6 +207,12 @@ model Order {
   paymentMethod String? // CASH | CARD | MOBILE (set at settlement — Phase 3)
   paidAt        DateTime?
   notes         String?
+  // Phase 7 — waiter-assisted ordering attribution: who entered this order.
+  // CUSTOMER = guest self-ordered via the QR menu; STAFF = a waiter/manager
+  // entered it manually (durable, queryable accountability beyond audit logs).
+  createdBySource String? // CUSTOMER | STAFF (null = legacy pre-Phase-7 rows)
+  createdById     String? // staff user id when STAFF
+  createdByName   String? // staff display-name snapshot when STAFF
   total         Float
   itemsJson     String // JSON snapshot: [{ menuItemId?, name, nameAr, nameFr, qty, price, notes }]
   createdAt     DateTime    @default(now())

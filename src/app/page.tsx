@@ -30,6 +30,7 @@ const DASHBOARD_VIEWS = [
   "dashboard/inventory",
   "dashboard/menu",
   "dashboard/orders",
+  "dashboard/floor",
   "dashboard/tables",
   "dashboard/invoices",
   "dashboard/settings",

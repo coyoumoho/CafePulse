@@ -7,6 +7,7 @@ import {
   BrainCircuit,
   ChefHat,
   ClipboardList,
+  Coffee,
   FileBarChart,
   LayoutDashboard,
   LineChart,
@@ -37,6 +38,7 @@ import { WasteView } from "@/components/dashboard/waste-view";
 import { InventoryView } from "@/components/dashboard/inventory-view";
 import { MenuManager } from "@/components/dashboard/menu-manager";
 import { OrdersBoard } from "@/components/dashboard/orders-board";
+import { WaiterView } from "@/components/dashboard/waiter-view";
 import { TablesManager } from "@/components/dashboard/tables-manager";
 import { InvoicesView } from "@/components/dashboard/invoices-view";
 import { SettingsView } from "@/components/dashboard/settings-view";
@@ -111,6 +113,9 @@ function SidebarContent({ route, navigate, onNavigate }: { route: string; naviga
       : []),
     { icon: UtensilsCrossed, label: t("nav.menu"), target: "dashboard/menu" },
     { icon: ClipboardList, label: t("nav.orders"), target: "dashboard/orders" },
+    // Phase 7 — waiter-assisted ordering: every workspace role can enter
+    // orders on behalf of guests (orders:write covers OWNER/MANAGER/STAFF).
+    { icon: Coffee, label: t("nav.floor"), target: "dashboard/floor" },
     { icon: QrCode, label: t("nav.tables"), target: "dashboard/tables" },
     { icon: ReceiptText, label: t("nav.invoices"), target: "dashboard/invoices" },
     // Phase 3 — inventory & recipes (visible to every workspace role).
@@ -267,6 +272,8 @@ export function DashboardShell({ route, navigate }: { route: string; navigate: (
               <MenuManager />
             ) : route === "dashboard/orders" ? (
               <OrdersBoard />
+            ) : route === "dashboard/floor" ? (
+              <WaiterView />
             ) : route === "dashboard/tables" ? (
               <TablesManager />
             ) : route === "dashboard/invoices" ? (

@@ -11,6 +11,7 @@ import {
   ClipboardList,
   Printer,
   ReceiptText,
+  UserRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -356,6 +357,17 @@ export function OrdersBoard() {
                                 {t("common.takeaway")}
                               </Badge>
                             )}
+                            {/* Phase 7 — waiter-entered orders carry the staff member. */}
+                            {order.createdBy === "STAFF" && order.createdByName ? (
+                              <Badge
+                                variant="outline"
+                                className="gap-1 border-primary/40 px-1.5 py-0 text-[10px] font-semibold text-primary"
+                                title={t("orders.byStaff", { name: order.createdByName })}
+                              >
+                                <UserRound className="h-3 w-3" aria-hidden="true" />
+                                {t("orders.byStaff", { name: order.createdByName })}
+                              </Badge>
+                            ) : null}
                           </div>
                           <p className="mt-1 text-xs text-muted-foreground" title={formatTime(order.createdAt, lang)}>
                             {formatRelative(order.createdAt, lang)}

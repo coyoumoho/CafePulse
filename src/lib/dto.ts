@@ -42,6 +42,9 @@ export interface OrderRowForDTO {
   tableId: string | null;
   table: { number: number; label: string | null } | null;
   invoice: { id: string; number: number } | null;
+  // Phase 7 — waiter-assisted ordering attribution (optional on legacy rows).
+  createdBySource?: string | null;
+  createdByName?: string | null;
 }
 
 export function toOrderDTO(o: OrderRowForDTO): OrderDTO {
@@ -62,6 +65,10 @@ export function toOrderDTO(o: OrderRowForDTO): OrderDTO {
     tableLabel: o.table?.label ?? null,
     invoiceId: o.invoice?.id ?? null,
     invoiceNumber: o.invoice?.number ?? null,
+    // Phase 7 — attribution: null on legacy rows, "CUSTOMER" on QR self-orders,
+    // "STAFF" on waiter-assisted orders (createdByName carries the waiter).
+    createdBy: (o.createdBySource as OrderDTO["createdBy"]) ?? null,
+    createdByName: o.createdByName ?? null,
   };
 }
 

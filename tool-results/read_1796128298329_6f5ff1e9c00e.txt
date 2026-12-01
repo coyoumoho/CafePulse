@@ -1,0 +1,1010 @@
+     1→"use client";
+     2→
+     3→// Tables & QR manager — responsive card grid with per-table QR codes, live
+     4→// BILL status (open orders + shared cart, refreshed over the realtime socket),
+     5→// add/edit/delete dialogs (permission-gated), QR preview + download + thermal
+     6→// ticket printing, a printable A4 sheet for every table, and the table BILL
+     7→// dialog: an itemized, real-time breakdown of that table's orders pulled
+     8→// fresh from the database, with print + settle-and-print.
+     9→
+    10→import { useCallback, useEffect, useMemo, useState } from "react";
+    11→import {
+    12→  BadgeCheck,
+    13→  Copy,
+    14→  Download,
+    15→  Pencil,
+    16→  Printer,
+    17→  QrCode,
+    18→  ReceiptText,
+    19→  ShoppingBag,
+    20→  Trash2,
+    21→  Users,
+    22→} from "lucide-react";
+    23→import { toast } from "sonner";
+    24→import { Alert, AlertDescription } from "@/components/ui/alert";
+    25→import {
+    26→  AlertDialog,
+    27→  AlertDialogAction,
+    28→  AlertDialogCancel,
+    29→  AlertDialogContent,
+    30→  AlertDialogDescription,
+    31→  AlertDialogFooter,
+    32→  AlertDialogHeader,
+    33→  AlertDialogTitle,
+    34→} from "@/components/ui/alert-dialog";
+    35→import { Badge } from "@/components/ui/badge";
+    36→import { Button } from "@/components/ui/button";
+    37→import { Card, CardContent } from "@/components/ui/card";
+    38→import {
+    39→  Dialog,
+    40→  DialogContent,
+    41→  DialogDescription,
+    42→  DialogFooter,
+    43→  DialogHeader,
+    44→  DialogTitle,
+    45→} from "@/components/ui/dialog";
+    46→import { Input } from "@/components/ui/input";
+    47→import { Label } from "@/components/ui/label";
+    48→import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+    49→import { Separator } from "@/components/ui/separator";
+    50→import { Skeleton } from "@/components/ui/skeleton";
+    51→import { Switch } from "@/components/ui/switch";
+    52→import { OrderStatusBadge } from "@/components/shared/status-badges";
+    53→import { RefreshButton } from "@/components/shared/refresh-button";
+    54→import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
+    55→import { useApiData } from "@/lib/use-api-data";
+    56→import { can } from "@/lib/permissions";
+    57→import { useAuthStore } from "@/store/auth";
+    58→import { useI18n } from "@/lib/i18n";
+    59→import { useRealtime } from "@/lib/use-realtime";
+    60→import { buildQrSheetHtml, buildTableBillHtml, esc, printHtml } from "@/lib/receipt";
+    61→import { regenerateTableQrs, tableQrIsCurrent } from "@/lib/qr-client";
+    62→import { formatMoney, formatTime } from "@/lib/format";
+    63→import { cn } from "@/lib/utils";
+    64→import { PAYMENT_METHODS } from "@/lib/types";
+    65→import type {
+    66→  Lang,
+    67→  PaymentMethod,
+    68→  SettleTableResult,
+    69→  TableBillDTO,
+    70→  TableDTO,
+    71→  TenantSettingsDTO,
+    72→} from "@/lib/types";
+    73→
+    74→/** Small 80mm thermal ticket for a single table QR (printed via printHtml). */
+    75→function buildQrTicketHtml(table: TableDTO, cafeName: string, lang: Lang, labels: {
+    76→  table: string;
+    77→  scan: string;
+    78→  poweredBy: string;
+    79→}): string {
+    80→  const dir = lang === "ar" ? "rtl" : "ltr";
+    81→  const labelText = table.label ? ` · ${esc(table.label)}` : "";
+    82→  return `<!DOCTYPE html>
+    83→<html lang="${lang}" dir="${dir}">
+    84→<head>
+    85→<meta charset="utf-8">
+    86→<style>
+    87→  @page { size: 80mm auto; margin: 0; }
+    88→  * { box-sizing: border-box; }
+    89→  body {
+    90→    margin: 0 auto; width: 302px; max-width: 302px; padding: 14px 12px;
+    91→    background: #fff; color: #000; text-align: center;
+    92→    font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+    93→  }
+    94→  .cafe { font-size: 16px; font-weight: 800; margin-bottom: 4px; }
+    95→  img { width: 210px; height: 210px; display: block; margin: 6px auto; }
+    96→  .table-no { font-size: 18px; font-weight: 800; }
+    97→  .hint { font-size: 13px; font-weight: 700; margin-top: 4px; }
+    98→  .url { font-size: 10px; color: #333; overflow-wrap: anywhere; margin-top: 4px; }
+    99→  .powered { font-size: 10px; color: #666; margin-top: 10px; }
+   100→</style>
+   101→</head>
+   102→<body>
+   103→  <div class="cafe">${esc(cafeName)}</div>
+   104→  <img src="${table.qrDataUrl}" alt="${esc(labels.table)}">
+   105→  <div class="table-no">${esc(labels.table)}${labelText}</div>
+   106→  <div class="hint">${esc(labels.scan)}</div>
+   107→  <div class="url">${esc(table.menuUrl)}</div>
+   108→  <div class="powered">${esc(labels.poweredBy)}</div>
+   109→</body>
+   110→</html>`;
+   111→}
+   112→
+   113→export function TablesManager() {
+   114→  const { t, lang, pick } = useI18n();
+   115→  const role = useAuthStore((s) => s.user?.role);
+   116→  const tenant = useAuthStore((s) => s.tenant);
+   117→  const canWrite = can(role, "tables:write");
+   118→  const canSettle = can(role, "orders:settle");
+   119→
+   120→  const { data, error, loading, refreshing, refresh, setData } = useApiData<{ tables: TableDTO[] }>(
+   121→    "/api/tenant/tables",
+   122→    t("tables.loadError")
+   123→  );
+   124→  const tables = data?.tables ?? [];
+   125→
+   126→  const setTables = (updater: (prev: TableDTO[]) => TableDTO[]) => {
+   127→    setData((prev) => (prev ? { tables: updater(prev.tables) } : prev));
+   128→  };
+   129→
+   130→  /* -- tenant settings (currency + auto-print), fetched once -- */
+   131→  const [settings, setSettings] = useState<TenantSettingsDTO | null>(null);
+   132→  useEffect(() => {
+   133→    let cancelled = false;
+   134→    void (async () => {
+   135→      const res = await apiGet<{ settings: TenantSettingsDTO }>("/api/tenant/settings");
+   136→      if (!cancelled && res.ok && res.data) setSettings(res.data.settings);
+   137→    })();
+   138→    return () => {
+   139→      cancelled = true;
+   140→    };
+   141→  }, []);
+   142→  const currency = settings?.currency ?? "USD";
+   143→
+   144→  /* -- BILL dialog + settle state (declared before the realtime wiring) -- */
+   145→  const [billDialogTable, setBillDialogTable] = useState<TableDTO | null>(null);
+   146→  const [bill, setBill] = useState<TableBillDTO | null>(null);
+   147→  const [billLoading, setBillLoading] = useState(false);
+   148→  const [billError, setBillError] = useState<string | null>(null);
+   149→  const [settling, setSettling] = useState<TableDTO | null>(null);
+   150→  const [settlingBusy, setSettlingBusy] = useState(false);
+   151→  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+   152→
+   153→  /** Fetches the table's REAL-TIME itemized bill from the database. */
+   154→  const fetchBill = useCallback(
+   155→    async (table: TableDTO) => {
+   156→      setBillLoading(true);
+   157→      const res = await apiGet<{ bill: TableBillDTO }>(`/api/tenant/tables/${table.id}/bill`);
+   158→      setBillLoading(false);
+   159→      if (res.ok && res.data) {
+   160→        setBill(res.data.bill);
+   161→        setBillError(null);
+   162→      } else {
+   163→        setBillError(res.error ?? t("tables.billLoadError"));
+   164→      }
+   165→    },
+   166→    [t]
+   167→  );
+   168→
+   169→  /* -- realtime: live bill status per table (orders, shared cart, settle) -- */
+   170→  const handleLiveChange = useCallback(() => {
+   171→    void refresh();
+   172→    // The open bill dialog re-pulls fresh data from the database.
+   173→    if (billDialogTable) void fetchBill(billDialogTable);
+   174→  }, [refresh, billDialogTable, fetchBill]);
+   175→  useRealtime(tenant?.id ?? null, {
+   176→    onOrderNew: () => handleLiveChange(),
+   177→    onOrderUpdated: () => handleLiveChange(),
+   178→    onCartUpdated: () => handleLiveChange(),
+   179→    onSessionSettled: () => handleLiveChange(),
+   180→  });
+   181→
+   182→  /* -- THE QR ORIGIN FIX: re-mint every QR on the CLIENT ----------------
+   183→   *
+   184→   * The server mints QRs from proxy-header heuristics, which can collapse
+   185→   * to a broken, unsecured `http://localhost:3000`-style URL behind gateways
+   186→   * that don't forward the original host. The link a guest actually scans
+   187→   * must use the origin the OPERATOR's browser is on, so after every fetch
+   188→   * each table's menuUrl + QR PNG is rebuilt from `window.location.origin`
+   189→   * (HTTPS when served over HTTPS, the public host when accessed through
+   190→   * the gateway). Already-current rows are skipped, so the pass converges
+   191→   * after one rebuild instead of looping on the state update. */
+   192→  const tenantSlug = tenant?.slug ?? "";
+   193→  useEffect(() => {
+   194→    if (!data?.tables?.length || !tenantSlug) return;
+   195→    if (data.tables.every((tb) => tableQrIsCurrent(tb, tenantSlug))) return;
+   196→    let cancelled = false;
+   197→    void (async () => {
+   198→      const remapped = await regenerateTableQrs(data.tables, tenantSlug);
+   199→      if (!cancelled) setData((prev) => (prev ? { ...prev, tables: remapped } : prev));
+   200→    })();
+   201→    return () => {
+   202→      cancelled = true;
+   203→    };
+   204→  }, [data, tenantSlug, setData]);
+   205→
+   206→  /* -- add dialog -- */
+   207→  const nextNumber = useMemo(
+   208→    () => (tables.length ? Math.max(...tables.map((tb) => tb.number)) + 1 : 1),
+   209→    [tables]
+   210→  );
+   211→  const [addOpen, setAddOpen] = useState(false);
+   212→  const [addForm, setAddForm] = useState({ number: "", label: "", seats: "2" });
+   213→  const [addSubmitting, setAddSubmitting] = useState(false);
+   214→
+   215→  function openAdd() {
+   216→    setAddForm({ number: String(nextNumber), label: "", seats: "2" });
+   217→    setAddOpen(true);
+   218→  }
+   219→
+   220→  async function submitAdd(e: React.FormEvent) {
+   221→    e.preventDefault();
+   222→    if (addSubmitting) return;
+   223→    const number = Number(addForm.number);
+   224→    if (!Number.isInteger(number) || number < 1 || number > 9999) {
+   225→      toast.error(t("tables.actionFailed"));
+   226→      return;
+   227→    }
+   228→    setAddSubmitting(true);
+   229→    const res = await apiPost<{ table: TableDTO }>("/api/tenant/tables", {
+   230→      number,
+   231→      label: addForm.label.trim() || undefined,
+   232→      seats: Number(addForm.seats) || 2,
+   233→    });
+   234→    setAddSubmitting(false);
+   235→    if (res.ok && res.data) {
+   236→      setTables((prev) => [...prev, res.data!.table].sort((a, b) => a.number - b.number));
+   237→      toast.success(t("tables.tableAdded", { number: res.data.table.number }));
+   238→      setAddOpen(false);
+   239→    } else if (res.status === 409) {
+   240→      toast.error(t("tables.dupNumber"));
+   241→    } else {
+   242→      toast.error(res.error ?? t("tables.actionFailed"));
+   243→    }
+   244→  }
+   245→
+   246→  /* -- edit dialog -- */
+   247→  const [editing, setEditing] = useState<TableDTO | null>(null);
+   248→  const [editForm, setEditForm] = useState({ label: "", seats: "2", isActive: true });
+   249→  const [editSubmitting, setEditSubmitting] = useState(false);
+   250→
+   251→  function openEdit(table: TableDTO) {
+   252→    setEditing(table);
+   253→    setEditForm({
+   254→      label: table.label ?? "",
+   255→      seats: String(table.seats),
+   256→      isActive: table.isActive,
+   257→    });
+   258→  }
+   259→
+   260→  async function submitEdit(e: React.FormEvent) {
+   261→    e.preventDefault();
+   262→    if (editSubmitting || !editing) return;
+   263→    setEditSubmitting(true);
+   264→    const res = await apiPatch<{ table: TableDTO }>(`/api/tenant/tables/${editing.id}`, {
+   265→      label: editForm.label.trim() || null,
+   266→      seats: Number(editForm.seats) || 2,
+   267→      isActive: editForm.isActive,
+   268→    });
+   269→    setEditSubmitting(false);
+   270→    if (res.ok && res.data) {
+   271→      const updated = res.data.table;
+   272→      setTables((prev) => prev.map((tb) => (tb.id === updated.id ? updated : tb)));
+   273→      toast.success(t("tables.tableUpdated", { number: updated.number }));
+   274→      setEditing(null);
+   275→    } else {
+   276→      toast.error(res.error ?? t("tables.actionFailed"));
+   277→    }
+   278→  }
+   279→
+   280→  /* -- delete -- */
+   281→  const [deleting, setDeleting] = useState<TableDTO | null>(null);
+   282→
+   283→  async function confirmDelete() {
+   284→    if (!deleting) return;
+   285→    const target = deleting;
+   286→    setDeleting(null);
+   287→    const res = await apiDelete(`/api/tenant/tables/${target.id}`);
+   288→    if (res.ok) {
+   289→      setTables((prev) => prev.filter((tb) => tb.id !== target.id));
+   290→      toast.success(t("tables.tableDeleted", { number: target.number }));
+   291→    } else if (res.status === 409) {
+   292→      toast.error(t("tables.deleteBlocked"));
+   293→    } else {
+   294→      toast.error(res.error ?? t("tables.actionFailed"));
+   295→    }
+   296→  }
+   297→
+   298→  /* -- QR dialog -- */
+   299→  const [qrTable, setQrTable] = useState<TableDTO | null>(null);
+   300→
+   301→  async function copyMenuUrl(url: string) {
+   302→    try {
+   303→      await navigator.clipboard.writeText(url);
+   304→      toast.success(t("common.copied"));
+   305→    } catch {
+   306→      // Clipboard may be blocked (http context) — select-friendly fallback.
+   307→      toast.error(url);
+   308→    }
+   309→  }
+   310→
+   311→  function printTicket(table: TableDTO) {
+   312→    printHtml(
+   313→      buildQrTicketHtml(table, tenant?.name ?? "", lang, {
+   314→        table: t("common.tableN", { number: table.number }),
+   315→        scan: t("tables.scanHint"),
+   316→        poweredBy: t("common.poweredBy"),
+   317→      })
+   318→    );
+   319→  }
+   320→
+   321→  /** Print an A4 sheet with every table's QR (re-fetches fresh QRs first,
+   322→   *  re-minted against the ACTIVE window origin so the printed URLs are
+   323→   *  exactly what a guest's phone can open). */
+   324→  async function printAllQrs() {
+   325→    const res = await apiGet<{ tables: TableDTO[] }>("/api/tenant/tables");
+   326→    if (res.ok && res.data && res.data.tables.length > 0) {
+   327→      const tables = await regenerateTableQrs(res.data.tables, tenantSlug);
+   328→      printHtml(buildQrSheetHtml(tables, tenant?.name ?? "", lang));
+   329→    } else {
+   330→      toast.error(res.error ?? t("tables.loadError"));
+   331→    }
+   332→  }
+   333→
+   334→  /* -- BILL dialog helpers -- */
+   335→
+   336→  function openBill(table: TableDTO) {
+   337→    setBillDialogTable(table);
+   338→    setBill(null);
+   339→    setBillError(null);
+   340→    void fetchBill(table);
+   341→  }
+   342→
+   343→  /** Prints the CURRENT bill (UNPAID stamp) straight from live DB data. */
+   344→  function printBill(current: TableBillDTO) {
+   345→    printHtml(buildTableBillHtml(current, lang, tenant?.name ?? ""));
+   346→  }
+   347→
+   348→  async function confirmSettle() {
+   349→    if (!settling) return;
+   350→    const target = settling;
+   351→    setSettling(null);
+   352→    setSettlingBusy(true);
+   353→    const res = await apiPost<SettleTableResult>(`/api/tenant/tables/${target.id}/settle`, {
+   354→      paymentMethod,
+   355→    });
+   356→    setSettlingBusy(false);
+   357→    if (res.ok && res.data) {
+   358→      if (res.data.settledOrders > 0) {
+   359→        toast.success(
+   360→          t("tables.settledToast", { number: target.number, count: res.data.settledOrders })
+   361→        );
+   362→        // Auto-print the PAID bill when the tenant asked for it — the payload
+   363→        // carries the bill exactly as it was settled (real DB data).
+   364→        if (settings?.autoPrintOnSettle) {
+   365→          printHtml(buildTableBillHtml(res.data.bill, lang, tenant?.name ?? ""));
+   366→        }
+   367→      } else {
+   368→        // Ghost-cart recovery: only the abandoned shared cart was cleared.
+   369→        toast.success(t("tables.tableClearedToast", { number: target.number }));
+   370→      }
+   371→      setBillDialogTable(null);
+   372→      void refresh();
+   373→    } else if (res.status === 400) {
+   374→      toast.error(t("tables.settleNothing"));
+   375→    } else {
+   376→      toast.error(res.error ?? t("tables.settleFailed"));
+   377→    }
+   378→  }
+   379→
+   380→  /* ------------------------------ render ------------------------------ */
+   381→
+   382→  return (
+   383→    <section aria-labelledby="tables-heading" className="space-y-6">
+   384→      <div className="flex flex-wrap items-end justify-between gap-3">
+   385→        <div>
+   386→          <h1 id="tables-heading" className="flex items-center gap-2.5 text-2xl font-bold tracking-tight sm:text-3xl">
+   387→            <QrCode className="h-6 w-6 text-primary" aria-hidden="true" /> {t("tables.heading")}
+   388→          </h1>
+   389→          <p className="mt-1 text-sm text-muted-foreground">{t("tables.sub")}</p>
+   390→        </div>
+   391→        <div className="flex flex-wrap gap-2">
+   392→          <RefreshButton onClick={refresh} loading={refreshing} />
+   393→          <Button variant="outline" className="gap-2" onClick={() => void printAllQrs()}>
+   394→            <Printer className="h-4 w-4" /> {t("tables.printAll")}
+   395→          </Button>
+   396→          {canWrite ? (
+   397→            <Button className="gap-2" onClick={openAdd}>
+   398→              {t("tables.add")}
+   399→            </Button>
+   400→          ) : null}
+   401→        </div>
+   402→      </div>
+   403→
+   404→      {error ? (
+   405→        <Alert variant="destructive">
+   406→          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+   407→            <span>{error}</span>
+   408→            <Button variant="outline" size="sm" onClick={() => void refresh()}>
+   409→              {t("common.tryAgain")}
+   410→            </Button>
+   411→          </AlertDescription>
+   412→        </Alert>
+   413→      ) : null}
+   414→
+   415→      {loading ? (
+   416→        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+   417→          {Array.from({ length: 8 }).map((_, i) => (
+   418→            <Skeleton key={i} className="h-52 w-full rounded-xl" />
+   419→          ))}
+   420→        </div>
+   421→      ) : tables.length === 0 ? (
+   422→        <Card className="border-dashed">
+   423→          <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
+   424→            <QrCode className="h-10 w-10 text-muted-foreground/50" aria-hidden="true" />
+   425→            <p className="text-sm text-muted-foreground">{t("tables.empty")}</p>
+   426→            {canWrite ? (
+   427→              <Button variant="outline" size="sm" onClick={openAdd}>
+   428→                {t("tables.add")}
+   429→              </Button>
+   430→            ) : null}
+   431→          </CardContent>
+   432→        </Card>
+   433→      ) : (
+   434→        <div className="custom-scrollbar grid max-h-[70vh] grid-cols-1 gap-4 overflow-y-auto pb-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+   435→          {tables.map((table) => {
+   436→            const hasBill = table.bill.orderCount > 0;
+   437→            const hasCart = table.bill.cartQty > 0;
+   438→            return (
+   439→              <Card
+   440→                key={table.id}
+   441→                className={cn(
+   442→                  "border-border/80 shadow-sm transition-opacity",
+   443→                  !table.isActive && "opacity-70"
+   444→                )}
+   445→              >
+   446→                <CardContent className="space-y-3 p-4">
+   447→                  <div className="flex items-start justify-between gap-3">
+   448→                    <div className="min-w-0">
+   449→                      <p className="text-3xl font-extrabold tabular-nums leading-none text-primary">
+   450→                        {table.number}
+   451→                      </p>
+   452→                      <p className="mt-1.5 truncate text-xs text-muted-foreground">
+   453→                        {table.label ?? t("common.tableN", { number: table.number })}
+   454→                      </p>
+   455→                    </div>
+   456→                    <button
+   457→                      type="button"
+   458→                      onClick={() => setQrTable(table)}
+   459→                      className="shrink-0 rounded-lg border bg-white p-1 transition-transform hover:scale-105"
+   460→                      aria-label={t("tables.viewQrAria", { number: table.number })}
+   461→                    >
+   462→                      {/* QR is always dark-on-white for scannability */}
+   463→                      <img
+   464→                        src={table.qrDataUrl}
+   465→                        alt={t("tables.viewQrAria", { number: table.number })}
+   466→                        className="h-14 w-14"
+   467→                      />
+   468→                    </button>
+   469→                  </div>
+   470→
+   471→                  <div className="flex flex-wrap items-center gap-2">
+   472→                    <Badge
+   473→                      variant="outline"
+   474→                      className={cn(
+   475→                        "font-medium",
+   476→                        table.isActive
+   477→                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+   478→                          : "border-border bg-muted text-muted-foreground"
+   479→                      )}
+   480→                    >
+   481→                      {table.isActive ? t("tables.active") : t("tables.inactive")}
+   482→                    </Badge>
+   483→                    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+   484→                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+   485→                      {t("tables.seatsUnit", { count: table.seats })}
+   486→                    </span>
+   487→                  </div>
+   488→
+   489→                  {/* Live bill status — unpaid orders + shared cart of this table */}
+   490→                  <div className="space-y-1.5 rounded-lg border bg-muted/30 p-2.5 text-xs">
+   491→                    {hasBill ? (
+   492→                      <button
+   493→                        type="button"
+   494→                        onClick={() => openBill(table)}
+   495→                        className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-0.5 text-start transition-colors hover:bg-muted"
+   496→                      >
+   497→                        <span className="flex min-w-0 items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
+   498→                          <ReceiptText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+   499→                          <span className="truncate">
+   500→                            {t("tables.openBill")} ·{" "}
+   501→                            <span className="tabular-nums">{table.bill.orderCount}</span>
+   502→                          </span>
+   503→                        </span>
+   504→                        <span className="shrink-0 font-bold tabular-nums">
+   505→                          {formatMoney(table.bill.totalDue, currency, lang)}
+   506→                        </span>
+   507→                      </button>
+   508→                    ) : (
+   509→                      <p className="flex items-center gap-1.5 px-1 py-0.5 font-medium text-muted-foreground">
+   510→                        <span
+   511→                          className="size-1.5 rounded-full bg-emerald-500"
+   512→                          aria-hidden="true"
+   513→                        />
+   514→                        {t("tables.billFree")}
+   515→                      </p>
+   516→                    )}
+   517→                    {hasCart ? (
+   518→                      <p className="flex items-center gap-1.5 px-1 py-0.5 text-muted-foreground">
+   519→                        <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+   520→                        {t("tables.cartInProgress", { count: table.bill.cartQty })}
+   521→                      </p>
+   522→                    ) : null}
+   523→                  </div>
+   524→
+   525→                  <div className="flex flex-wrap gap-1 border-t pt-3">
+   526→                    {(hasBill || hasCart) ? (
+   527→                      <Button
+   528→                        variant="secondary"
+   529→                        size="sm"
+   530→                        className="gap-1.5"
+   531→                        onClick={() => openBill(table)}
+   532→                        disabled={settlingBusy && settling?.id === table.id}
+   533→                      >
+   534→                        <ReceiptText className="h-3.5 w-3.5" /> {t("tables.viewBill")}
+   535→                      </Button>
+   536→                    ) : null}
+   537→                    <Button
+   538→                      variant="outline"
+   539→                      size="sm"
+   540→                      className="gap-1.5"
+   541→                      onClick={() => setQrTable(table)}
+   542→                    >
+   543→                      <QrCode className="h-3.5 w-3.5" /> {t("tables.viewQr")}
+   544→                    </Button>
+   545→                    {canWrite ? (
+   546→                      <>
+   547→                        <Button
+   548→                          variant="ghost"
+   549→                          size="icon"
+   550→                          className="h-8 w-8 text-muted-foreground hover:text-foreground"
+   551→                          onClick={() => openEdit(table)}
+   552→                          aria-label={t("tables.editAria", { number: table.number })}
+   553→                        >
+   554→                          <Pencil className="h-4 w-4" />
+   555→                        </Button>
+   556→                        <Button
+   557→                          variant="ghost"
+   558→                          size="icon"
+   559→                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
+   560→                          onClick={() => setDeleting(table)}
+   561→                          aria-label={t("tables.deleteAria", { number: table.number })}
+   562→                        >
+   563→                          <Trash2 className="h-4 w-4" />
+   564→                        </Button>
+   565→                      </>
+   566→                    ) : null}
+   567→                  </div>
+   568→                </CardContent>
+   569→              </Card>
+   570→            );
+   571→          })}
+   572→        </div>
+   573→      )}
+   574→
+   575→      {/* ── Add table dialog ─────────────────────────────────────────────── */}
+   576→      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+   577→        <DialogContent className="sm:max-w-md">
+   578→          <DialogHeader>
+   579→            <DialogTitle>{t("tables.addTitle")}</DialogTitle>
+   580→            <DialogDescription>{t("tables.addDesc")}</DialogDescription>
+   581→          </DialogHeader>
+   582→          <form onSubmit={submitAdd} className="space-y-4">
+   583→            <div className="grid grid-cols-2 gap-4">
+   584→              <div className="space-y-2">
+   585→                <Label htmlFor="table-number">{t("tables.number")}</Label>
+   586→                <Input
+   587→                  id="table-number"
+   588→                  type="number"
+   589→                  min="1"
+   590→                  max="9999"
+   591→                  step="1"
+   592→                  dir="ltr"
+   593→                  value={addForm.number}
+   594→                  onChange={(e) => setAddForm((f) => ({ ...f, number: e.target.value }))}
+   595→                  required
+   596→                />
+   597→              </div>
+   598→              <div className="space-y-2">
+   599→                <Label htmlFor="table-seats">{t("tables.seats")}</Label>
+   600→                <Input
+   601→                  id="table-seats"
+   602→                  type="number"
+   603→                  min="1"
+   604→                  max="50"
+   605→                  step="1"
+   606→                  dir="ltr"
+   607→                  value={addForm.seats}
+   608→                  onChange={(e) => setAddForm((f) => ({ ...f, seats: e.target.value }))}
+   609→                />
+   610→              </div>
+   611→            </div>
+   612→            <div className="space-y-2">
+   613→              <Label htmlFor="table-label">{t("tables.labelOptional")}</Label>
+   614→              <Input
+   615→                id="table-label"
+   616→                placeholder={t("tables.labelPlaceholder")}
+   617→                maxLength={30}
+   618→                value={addForm.label}
+   619→                onChange={(e) => setAddForm((f) => ({ ...f, label: e.target.value }))}
+   620→              />
+   621→            </div>
+   622→            <DialogFooter>
+   623→              <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
+   624→                {t("common.cancel")}
+   625→              </Button>
+   626→              <Button type="submit" disabled={addSubmitting}>
+   627→                {addSubmitting ? t("common.saving") : t("tables.add")}
+   628→              </Button>
+   629→            </DialogFooter>
+   630→          </form>
+   631→        </DialogContent>
+   632→      </Dialog>
+   633→
+   634→      {/* ── Edit table dialog ────────────────────────────────────────────── */}
+   635→      <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
+   636→        <DialogContent className="sm:max-w-md">
+   637→          <DialogHeader>
+   638→            <DialogTitle>{t("tables.editTitle", { number: editing?.number ?? "" })}</DialogTitle>
+   639→            <DialogDescription>{t("tables.editDesc")}</DialogDescription>
+   640→          </DialogHeader>
+   641→          <form onSubmit={submitEdit} className="space-y-4">
+   642→            <div className="space-y-2">
+   643→              <Label htmlFor="edit-table-label">{t("tables.labelOptional")}</Label>
+   644→              <Input
+   645→                id="edit-table-label"
+   646→                placeholder={t("tables.labelPlaceholder")}
+   647→                maxLength={30}
+   648→                value={editForm.label}
+   649→                onChange={(e) => setEditForm((f) => ({ ...f, label: e.target.value }))}
+   650→              />
+   651→            </div>
+   652→            <div className="space-y-2">
+   653→              <Label htmlFor="edit-table-seats">{t("tables.seats")}</Label>
+   654→              <Input
+   655→                id="edit-table-seats"
+   656→                type="number"
+   657→                min="1"
+   658→                max="50"
+   659→                step="1"
+   660→                dir="ltr"
+   661→                value={editForm.seats}
+   662→                onChange={(e) => setEditForm((f) => ({ ...f, seats: e.target.value }))}
+   663→              />
+   664→            </div>
+   665→            <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+   666→              <Label htmlFor="edit-table-active" className="text-sm font-medium">
+   667→                {editForm.isActive ? t("tables.active") : t("tables.inactive")}
+   668→              </Label>
+   669→              <Switch
+   670→                id="edit-table-active"
+   671→                checked={editForm.isActive}
+   672→                onCheckedChange={(v) => setEditForm((f) => ({ ...f, isActive: v }))}
+   673→              />
+   674→            </div>
+   675→            {/* NOTE: QR codes are DETERMINISTIC (`/?cafe=<slug>&table=<N>`) —
+   676→                they are a pure function of the café slug + table number, so
+   677→                there is no token to regenerate. Reprinting always yields the
+   678→                identical URL. */}
+   679→            <DialogFooter>
+   680→              <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+   681→                {t("common.cancel")}
+   682→              </Button>
+   683→              <Button type="submit" disabled={editSubmitting}>
+   684→                {editSubmitting ? t("common.saving") : t("common.save")}
+   685→              </Button>
+   686→            </DialogFooter>
+   687→          </form>
+   688→        </DialogContent>
+   689→      </Dialog>
+   690→
+   691→      {/* ── BILL dialog: itemized, real-time breakdown of the table's orders ── */}
+   692→      <Dialog open={Boolean(billDialogTable)} onOpenChange={(open) => !open && setBillDialogTable(null)}>
+   693→        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+   694→          <DialogHeader>
+   695→            <DialogTitle className="flex flex-wrap items-center gap-2">
+   696→              <ReceiptText className="h-5 w-5 text-primary" aria-hidden="true" />
+   697→              {t("tables.billTitle", { number: billDialogTable?.number ?? "" })}
+   698→              {bill ? (
+   699→                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+   700→                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" aria-hidden="true" />
+   701→                  {t("tables.liveBill")}
+   702→                </span>
+   703→              ) : null}
+   704→            </DialogTitle>
+   705→            <DialogDescription>
+   706→              {bill?.session
+   707→                ? t("tables.billOpenedAt", { time: formatTime(bill.session.openedAt, lang) })
+   708→                : t("tables.billHint")}
+   709→            </DialogDescription>
+   710→          </DialogHeader>
+   711→
+   712→          {billError ? (
+   713→            <Alert variant="destructive">
+   714→              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+   715→                <span>{billError}</span>
+   716→                {billDialogTable ? (
+   717→                  <Button
+   718→                    variant="outline"
+   719→                    size="sm"
+   720→                    onClick={() => void fetchBill(billDialogTable)}
+   721→                  >
+   722→                    {t("common.tryAgain")}
+   723→                  </Button>
+   724→                ) : null}
+   725→              </AlertDescription>
+   726→            </Alert>
+   727→          ) : billLoading && !bill ? (
+   728→            <div className="space-y-3">
+   729→              {Array.from({ length: 4 }).map((_, i) => (
+   730→                <Skeleton key={i} className="h-16 w-full" />
+   731→              ))}
+   732→            </div>
+   733→          ) : bill ? (
+   734→            <div className="space-y-4">
+   735→              <div className="custom-scrollbar max-h-[38vh] space-y-3 overflow-y-auto pe-1 sm:max-h-[52vh]">
+   736→                {bill.orders.length === 0 && bill.cart.length === 0 ? (
+   737→                  <div className="flex flex-col items-center gap-2 py-10 text-center">
+   738→                    <ReceiptText className="h-8 w-8 text-muted-foreground/40" aria-hidden="true" />
+   739→                    <p className="text-sm text-muted-foreground">{t("tables.billEmpty")}</p>
+   740→                  </div>
+   741→                ) : null}
+   742→
+   743→                {bill.orders.map((order) => (
+   744→                  <div key={order.id} className="rounded-xl border bg-card p-3.5 shadow-sm">
+   745→                    <div className="flex flex-wrap items-center justify-between gap-2">
+   746→                      <div className="flex items-center gap-2">
+   747→                        <span className="font-bold tabular-nums">#{order.orderNumber}</span>
+   748→                        <span className="text-xs text-muted-foreground">
+   749→                          {formatTime(order.createdAt, lang)}
+   750→                        </span>
+   751→                      </div>
+   752→                      <OrderStatusBadge status={order.status} />
+   753→                    </div>
+   754→                    <Separator className="my-2.5" />
+   755→                    <div className="space-y-1.5">
+   756→                      {order.items.map((item, index) => (
+   757→                        <div key={`${order.id}-${index}`} className="flex items-start justify-between gap-3 text-sm">
+   758→                          <span className="min-w-0 flex-1">
+   759→                            <span className="tabular-nums font-medium">{item.qty}×</span>{" "}
+   760→                            {pick(item, "name")}
+   761→                            {item.notes ? (
+   762→                              <span className="block text-xs italic text-muted-foreground">
+   763→                                {item.notes}
+   764→                              </span>
+   765→                            ) : null}
+   766→                          </span>
+   767→                          <span className="shrink-0 tabular-nums text-muted-foreground">
+   768→                            {formatMoney(item.qty * item.price, bill.currency, lang)}
+   769→                          </span>
+   770→                        </div>
+   771→                      ))}
+   772→                    </div>
+   773→                    <Separator className="my-2.5" />
+   774→                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+   775→                      <span>{t("tables.billSubtotal")}</span>
+   776→                      <span className="tabular-nums">
+   777→                        {formatMoney(order.subtotal, bill.currency, lang)}
+   778→                      </span>
+   779→                    </div>
+   780→                  </div>
+   781→                ))}
+   782→
+   783→                {/* Shared cart lines — not sent to the kitchen yet */}
+   784→                {bill.cart.length > 0 ? (
+   785→                  <div className="rounded-xl border border-dashed bg-muted/30 p-3.5">
+   786→                    <p className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+   787→                      <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+   788→                      {t("tables.billCartSection")}
+   789→                    </p>
+   790→                    <div className="mt-2 space-y-1">
+   791→                      {bill.cart.map((line) => (
+   792→                        <div key={line.id} className="flex items-center justify-between gap-3 text-sm">
+   793→                          <span className="min-w-0 flex-1 truncate">
+   794→                            <span className="tabular-nums font-medium">{line.qty}×</span>{" "}
+   795→                            {pick(line, "name")}
+   796→                          </span>
+   797→                          <span className="shrink-0 tabular-nums text-muted-foreground">
+   798→                            {formatMoney(line.qty * line.price, bill.currency, lang)}
+   799→                          </span>
+   800→                        </div>
+   801→                      ))}
+   802→                    </div>
+   803→                  </div>
+   804→                ) : null}
+   805→              </div>
+   806→
+   807→              {/* Live totals — computed server-side from the database rows */}
+   808→              <div className="space-y-1.5 rounded-xl border bg-card p-3.5 text-sm">
+   809→                <div className="flex items-center justify-between text-muted-foreground">
+   810→                  <span>{t("tables.billSubtotal")}</span>
+   811→                  <span className="tabular-nums">
+   812→                    {formatMoney(bill.totals.subtotal, bill.currency, lang)}
+   813→                  </span>
+   814→                </div>
+   815→                <div className="flex items-center justify-between text-muted-foreground">
+   816→                  <span>{t("tables.billTax", { rate: bill.taxRate })}</span>
+   817→                  <span className="tabular-nums">
+   818→                    {formatMoney(bill.totals.taxAmount, bill.currency, lang)}
+   819→                  </span>
+   820→                </div>
+   821→                <Separator />
+   822→                <div className="flex items-center justify-between text-base font-bold">
+   823→                  <span>{t("tables.billTotal")}</span>
+   824→                  <span className="tabular-nums">
+   825→                    {formatMoney(bill.totals.total, bill.currency, lang)}
+   826→                  </span>
+   827→                </div>
+   828→                <p className="text-xs text-muted-foreground">
+   829→                  {t("tables.billItemsCount", { count: bill.totals.itemCount })}
+   830→                </p>
+   831→              </div>
+   832→
+   833→              <div className="flex flex-wrap justify-end gap-2">
+   834→                <Button
+   835→                  type="button"
+   836→                  variant="outline"
+   837→                  className="gap-2"
+   838→                  disabled={billLoading || bill.orders.length === 0}
+   839→                  onClick={() => billDialogTable && void fetchBill(billDialogTable)}
+   840→                >
+   841→                  {billLoading ? t("common.loading") : t("tables.refreshBill")}
+   842→                </Button>
+   843→                <Button
+   844→                  type="button"
+   845→                  variant="outline"
+   846→                  className="gap-2"
+   847→                  disabled={bill.orders.length === 0}
+   848→                  onClick={() => printBill(bill)}
+   849→                >
+   850→                  <Printer className="h-4 w-4" /> {t("tables.printBill")}
+   851→                </Button>
+   852→                {canSettle && bill.orders.length > 0 ? (
+   853→                  <Button
+   854→                    type="button"
+   855→                    className="gap-2"
+   856→                    disabled={settlingBusy}
+   857→                    onClick={() => {
+   858→                      setPaymentMethod("CASH");
+   859→                      setSettling(billDialogTable);
+   860→                    }}
+   861→                  >
+   862→                    <BadgeCheck className="h-4 w-4" aria-hidden="true" />
+   863→                    {t("tables.settleBill")}
+   864→                  </Button>
+   865→                ) : null}
+   866→                {/* Ghost-cart recovery: a sitting with only an abandoned shared
+   867→                    cart (no orders) can still be reset by staff. */}
+   868→                {canSettle && bill.orders.length === 0 && bill.cart.length > 0 ? (
+   869→                  <Button
+   870→                    type="button"
+   871→                    variant="destructive"
+   872→                    className="gap-2"
+   873→                    disabled={settlingBusy}
+   874→                    onClick={() => {
+   875→                      setSettling(billDialogTable);
+   876→                    }}
+   877→                  >
+   878→                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+   879→                    {t("tables.clearTable")}
+   880→                  </Button>
+   881→                ) : null}
+   882→              </div>
+   883→            </div>
+   884→          ) : null}
+   885→        </DialogContent>
+   886→      </Dialog>
+   887→
+   888→      {/* ── Settle confirm (payment method) ──────────────────────────────── */}
+   889→      <AlertDialog open={Boolean(settling)} onOpenChange={(open) => !open && setSettling(null)}>
+   890→        <AlertDialogContent>
+   891→          <AlertDialogHeader>
+   892→            <AlertDialogTitle>
+   893→              {settling && bill && bill.orders.length === 0
+   894→                ? t("tables.clearTitle", { number: settling?.number ?? "" })
+   895→                : t("tables.settleTitle", { number: settling?.number ?? "" })}
+   896→            </AlertDialogTitle>
+   897→            <AlertDialogDescription>
+   898→              {bill && bill.cart.length > 0
+   899→                ? t("tables.settleCartWarning", {
+   900→                    count: bill.cart.reduce((sum, line) => sum + line.qty, 0),
+   901→                  })
+   902→                : t("tables.settleDesc")}
+   903→            </AlertDialogDescription>
+   904→          </AlertDialogHeader>
+   905→          {bill && bill.orders.length > 0 ? (
+   906→            <div className="space-y-2.5">
+   907→              <p id="settle-table-payment-label" className="text-sm font-medium">
+   908→                {t("orders.paymentMethod")}
+   909→              </p>
+   910→              <RadioGroup
+   911→                value={paymentMethod}
+   912→                onValueChange={(v) => setPaymentMethod(v as PaymentMethod)}
+   913→                aria-labelledby="settle-table-payment-label"
+   914→                className="grid gap-2 sm:grid-cols-3"
+   915→              >
+   916→                {PAYMENT_METHODS.map((m) => (
+   917→                  <Label
+   918→                    key={m}
+   919→                    htmlFor={`settle-table-pm-${m}`}
+   920→                    className="flex cursor-pointer items-center gap-2.5 rounded-lg border p-3 font-normal transition-colors has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/10 has-[[data-state=checked]]:font-medium"
+   921→                  >
+   922→                    <RadioGroupItem id={`settle-table-pm-${m}`} value={m} />
+   923→                    {t(`payment.${m.toLowerCase()}`)}
+   924→                  </Label>
+   925→                ))}
+   926→              </RadioGroup>
+   927→            </div>
+   928→          ) : null}
+   929→          <AlertDialogFooter>
+   930→            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+   931→            <AlertDialogAction disabled={settlingBusy} onClick={() => void confirmSettle()}>
+   932→              {settlingBusy ? t("common.saving") : t("tables.settleAction")}
+   933→            </AlertDialogAction>
+   934→          </AlertDialogFooter>
+   935→        </AlertDialogContent>
+   936→      </AlertDialog>
+   937→
+   938→      {/* ── QR dialog ────────────────────────────────────────────────────── */}
+   939→      <Dialog open={Boolean(qrTable)} onOpenChange={(open) => !open && setQrTable(null)}>
+   940→        <DialogContent className="sm:max-w-md">
+   941→          <DialogHeader>
+   942→            <DialogTitle>{t("tables.qrTitle", { number: qrTable?.number ?? "" })}</DialogTitle>
+   943→            <DialogDescription>{t("tables.qrHint")}</DialogDescription>
+   944→          </DialogHeader>
+   945→          {qrTable ? (
+   946→            <div className="space-y-4">
+   947→              <div className="flex justify-center rounded-xl border bg-white p-4">
+   948→                <img
+   949→                  src={qrTable.qrDataUrl}
+   950→                  alt={t("tables.qrTitle", { number: qrTable.number })}
+   951→                  className="h-56 w-56"
+   952→                />
+   953→              </div>
+   954→              <div className="space-y-1.5">
+   955→                <p className="text-xs font-medium text-muted-foreground">{t("tables.menuUrl")}</p>
+   956→                <div className="flex items-center gap-2">
+   957→                  <code
+   958→                    className="custom-scrollbar min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border bg-muted/50 px-2.5 py-2 text-xs"
+   959→                    dir="ltr"
+   960→                  >
+   961→                    {qrTable.menuUrl}
+   962→                  </code>
+   963→                  <Button
+   964→                    type="button"
+   965→                    variant="outline"
+   966→                    size="icon"
+   967→                    onClick={() => void copyMenuUrl(qrTable.menuUrl)}
+   968→                    aria-label={t("common.copy")}
+   969→                  >
+   970→                    <Copy className="h-4 w-4" />
+   971→                  </Button>
+   972→                </div>
+   973→              </div>
+   974→              <div className="flex flex-wrap justify-end gap-2">
+   975→                <Button type="button" variant="outline" className="gap-2" onClick={() => printTicket(qrTable)}>
+   976→                  <Printer className="h-4 w-4" /> {t("tables.printTicket")}
+   977→                </Button>
+   978→                <Button type="button" className="gap-2" asChild>
+   979→                  <a href={qrTable.qrDataUrl} download={`cafepulse-table-${qrTable.number}.png`}>
+   980→                    <Download className="h-4 w-4" /> {t("tables.downloadPng")}
+   981→                  </a>
+   982→                </Button>
+   983→              </div>
+   984→            </div>
+   985→          ) : null}
+   986→        </DialogContent>
+   987→      </Dialog>
+   988→
+   989→      {/* ── Delete confirm ───────────────────────────────────────────────── */}
+   990→      <AlertDialog open={Boolean(deleting)} onOpenChange={(open) => !open && setDeleting(null)}>
+   991→        <AlertDialogContent>
+   992→          <AlertDialogHeader>
+   993→            <AlertDialogTitle>{t("tables.deleteTitle", { number: deleting?.number ?? "" })}</AlertDialogTitle>
+   994→            <AlertDialogDescription>{t("tables.deleteDesc")}</AlertDialogDescription>
+   995→          </AlertDialogHeader>
+   996→          <AlertDialogFooter>
+   997→            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+   998→            <AlertDialogAction
+   999→              onClick={() => void confirmDelete()}
+  1000→              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+  1001→            >
+  1002→              {t("common.delete")}
+  1003→            </AlertDialogAction>
+  1004→          </AlertDialogFooter>
+  1005→        </AlertDialogContent>
+  1006→      </AlertDialog>
+  1007→    </section>
+  1008→  );
+  1009→}
+  1010→

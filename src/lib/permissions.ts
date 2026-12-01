@@ -25,6 +25,7 @@ export const PERMISSIONS = {
   "menu:write": ["OWNER", "MANAGER"], // create + edit menu items
   "menu:delete": ["OWNER"], // permanently remove menu items
   "orders:read": ["OWNER", "MANAGER", "STAFF"],
+  "orders:write": ["OWNER", "MANAGER", "STAFF"], // Phase 7 — waiter-assisted order entry (staff-initiated orders)
   "orders:status": ["OWNER", "MANAGER"], // move tickets through statuses
   "orders:settle": ["OWNER", "MANAGER"], // settle payment + finalize invoice
   "staff:manage": ["OWNER"], // user management endpoints

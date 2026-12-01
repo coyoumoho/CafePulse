@@ -120,6 +120,11 @@ export interface OrderDTO {
   tableLabel: string | null;
   invoiceId: string | null;
   invoiceNumber: number | null;
+  /** Phase 7 — who entered the order: "CUSTOMER" (QR self-order), "STAFF"
+   *  (waiter-assisted) or null on legacy rows. */
+  createdBy: "CUSTOMER" | "STAFF" | null;
+  /** Staff display-name snapshot when createdBy === "STAFF". */
+  createdByName: string | null;
 }
 
 export interface TableDTO {

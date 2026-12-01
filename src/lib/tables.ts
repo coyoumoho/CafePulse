@@ -79,3 +79,54 @@ export async function toTableDTO(
       bill ?? { sessionId: null, openedAt: null, orderCount: 0, totalDue: 0, cartQty: 0 },
   };
 }
+
+/* ------------------------------ staff QR scanning ------------------------------ */
+
+/** One parsed table reference extracted from a scanned QR payload. */
+export interface ScannedTableRef {
+  /** Deterministic pair (`?cafe=<slug>&table=<N>` QR codes). */
+  cafe?: string;
+  table?: number;
+  /** Legacy per-table token (old printed codes, `/menu/<token>` URLs or bare). */
+  token?: string;
+}
+
+/**
+ * Phase 7 — parses the RAW string a staff member scanned off a table's QR
+ * code into a table reference. Accepts every shape CafePulse ever printed:
+ *
+ *   https://host/menu?cafe=<slug>&table=<N>   (current deterministic codes)
+ *   /menu?cafe=<slug>&table=<N>               (bare path of the same)
+ *   https://host/menu/<token>                 (legacy token URL)
+ *   <token>                                   (bare legacy token)
+ *
+ * Returns null when nothing table-like can be extracted.
+ */
+export function parseScannedTableRef(scan: string): ScannedTableRef | null {
+  const raw = String(scan ?? "").trim();
+  if (!raw || raw.length > 500) return null;
+
+  try {
+    // Absolute or relative URL with query params — parse cafe + table.
+    const url = new URL(raw, "http://scan.local");
+    if (url.searchParams.has("cafe") || url.searchParams.has("table")) {
+      const cafe = (url.searchParams.get("cafe") ?? "").trim();
+      const tableNo = Number(url.searchParams.get("table"));
+      if (cafe && /^[a-zA-Z0-9-_]{1,60}$/.test(cafe) && Number.isInteger(tableNo) && tableNo >= 1 && tableNo <= 9999) {
+        return { cafe, table: tableNo };
+      }
+      return null;
+    }
+    // Legacy /menu/<token> path.
+    const match = url.pathname.match(/^\/menu\/([a-zA-Z0-9_-]{6,40})$/);
+    if (match) return { token: match[1] };
+  } catch {
+    // Not a URL — fall through to the bare-token check.
+  }
+
+  // Bare legacy token (any URL-safe slug: 16-hex-char codes, seeded
+  // friendly tokens like "brewhouse-t6", ...). The database lookup decides
+  // whether it names a real table.
+  if (/^[a-zA-Z0-9_-]{6,40}$/.test(raw)) return { token: raw };
+  return null;
+}
