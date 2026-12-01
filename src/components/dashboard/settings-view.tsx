@@ -24,6 +24,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Bell } from "lucide-react";
 import { RefreshButton } from "@/components/shared/refresh-button";
+import { AccountSecurityCard } from "@/components/settings/account-security-card";
+import { WorkspaceResetCard } from "@/components/settings/workspace-reset-card";
 import { apiPatch } from "@/lib/api";
 import { useApiData } from "@/lib/use-api-data";
 import { useNotificationStore } from "@/store/notifications";
@@ -35,6 +37,9 @@ export function SettingsView() {
   const { t } = useI18n();
   const role = useAuthStore((s) => s.user?.role);
   const isOwner = role === "OWNER";
+  // Task 48 — password self-service is for owners & managers; the master
+  // workspace reset (danger zone) is owner-only (mirrored by the API).
+  const canManagePassword = role === "OWNER" || role === "MANAGER";
 
   const { data, error, loading, refreshing, refresh, setData } = useApiData<{
     settings: TenantSettingsDTO;
@@ -332,6 +337,12 @@ export function SettingsView() {
           ) : null}
         </form>
       )}
+
+      {/* ── account security (Task 48) — owners & managers ─────────────── */}
+      {canManagePassword ? <AccountSecurityCard /> : null}
+
+      {/* ── danger zone: reset workspace data (Task 48) — owner only ─────── */}
+      {isOwner && settings ? <WorkspaceResetCard cafeName={settings.name} /> : null}
 
       {/* ── demo table QR link ──────────────────────────────────────────── */}
       {!tablesData.loading && firstTable ? (

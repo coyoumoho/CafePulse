@@ -958,14 +958,26 @@ async function seedWasteHistory(tenantId: string, flagship: boolean): Promise<vo
 /** Idempotent Phase 5 upgrade: seeds waste history for every tenant that has
  * recipes but no waste logs yet (fresh AND pre-Phase 5 databases). */
 async function upgradeTenantsForPhase5(): Promise<void> {
-  const tenants = await db.tenant.findMany({ select: { id: true, slug: true } });
+  // `wasteHistorySeeded` is a permanent, once-only marker: demo waste history
+  // is seeded exactly once per tenant — a workspace reset (Task 48) sets the
+  // flag too, so wiped data can never silently reappear on the next boot.
+  const tenants = await db.tenant.findMany({
+    where: { wasteHistorySeeded: false },
+    select: { id: true, slug: true },
+  });
   for (const tenant of tenants) {
     const [wasteCount, recipeCount] = await Promise.all([
       db.wasteLog.count({ where: { tenantId: tenant.id } }),
       db.recipeItem.count({ where: { menuItem: { tenantId: tenant.id } } }),
     ]);
-    if (wasteCount > 0 || recipeCount === 0) continue;
+    if (wasteCount > 0) {
+      // Real waste already exists — never seed demo history on top of it.
+      await db.tenant.update({ where: { id: tenant.id }, data: { wasteHistorySeeded: true } });
+      continue;
+    }
+    if (recipeCount === 0) continue; // decision deferred until recipes exist
     await seedWasteHistory(tenant.id, tenant.slug === "brewhouse-coffee-lab");
+    await db.tenant.update({ where: { id: tenant.id }, data: { wasteHistorySeeded: true } });
   }
 }
 
@@ -977,7 +989,12 @@ export async function seedTenantStarterData(tenantId: string): Promise<void> {
   });
   if (!tenant) return;
   const menu = await seedMenu(tenantId, STARTER_MENU);
-  await seedTables(tenantId, 4);
+  // Seed the 4 starter tables only when the workspace has none yet — makes the
+  // seed idempotent for "Reload demo data" resets (existing tables, and the
+  // QR codes printed on them, keep working).
+  if ((await db.cafeTable.count({ where: { tenantId } })) === 0) {
+    await seedTables(tenantId, 4);
+  }
   const counters = { order: 1001, invoice: 1 };
   for (let i = 0; i < 12; i++) {
     const createdAt = daysAgo(Math.floor(Math.random() * 7));

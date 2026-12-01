@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
 import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";

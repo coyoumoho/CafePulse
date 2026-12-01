@@ -1,0 +1,1146 @@
+     1→// CafePulse database seeding (Phase 3):
+     2→// - Guarantees the permanent platform Super Admin exists with the configured credentials
+     3→//   (self-healing: re-elevates / re-enables / re-passwords it on every boot)
+     4→// - On a fresh database, seeds demo café tenants: trilingual menus with photos,
+     5→//   QR tables, historical + live orders, and thermal-printable invoices
+     6→// - Phase 3: seeds ingredients + recipes + stock movements for every tenant and
+     7→//   backfills payment methods on pre-Phase-3 paid orders (idempotent upgrades)
+     8→// - Exports seedTenantStarterData() so every newly registered café starts with a
+     9→//   sample menu, tables, orders and a starter ingredient inventory
+    10→
+    11→import { randomBytes } from "crypto";
+    12→import { db } from "@/lib/db";
+    13→import { hashPassword, verifyPassword } from "@/lib/auth";
+    14→import { ensureWeatherCoverage } from "@/lib/weather";
+    15→import { analyzeIngredientWaste, analyzeMenuWaste, loadRecipeIndex } from "@/lib/waste";
+    16→
+    17→export const DEMO_OWNER_PASSWORD = "demo1234!";
+    18→
+    19→let seedPromise: Promise<void> | null = null;
+    20→
+    21→/** Lazily seeds the database. Safe to call on every request; runs at most once per process. */
+    22→export function ensureSeeded(): Promise<void> {
+    23→  if (!seedPromise) {
+    24→    seedPromise = runSeed().catch((err) => {
+    25→      seedPromise = null; // allow a retry on the next request if seeding failed
+    26→      throw err;
+    27→    });
+    28→  }
+    29→  return seedPromise;
+    30→}
+    31→
+    32→async function runSeed(): Promise<void> {
+    33→  const email = (process.env.SUPER_ADMIN_EMAIL || "Touilebabdelmounim74@gmail.com").toLowerCase();
+    34→  const password = process.env.SUPER_ADMIN_PASSWORD || "shwikik74!";
+    35→
+    36→  const existing = await db.user.findUnique({ where: { email } });
+    37→  const passwordOk = existing ? await verifyPassword(password, existing.passwordHash) : false;
+    38→
+    39→  if (!existing) {
+    40→    await db.user.create({
+    41→      data: {
+    42→        email,
+    43→        name: "Platform Super Admin",
+    44→        role: "SUPER_ADMIN",
+    45→        passwordHash: await hashPassword(password),
+    46→      },
+    47→    });
+    48→  } else if (existing.role !== "SUPER_ADMIN" || !existing.isActive || !passwordOk) {
+    49→    // The super admin is permanent: keep it elevated, active, and its credential working.
+    50→    await db.user.update({
+    51→      where: { id: existing.id },
+    52→      data: {
+    53→        role: "SUPER_ADMIN",
+    54→        isActive: true,
+    55→        ...(passwordOk ? {} : { passwordHash: await hashPassword(password) }),
+    56→      },
+    57→    });
+    58→  }
+    59→
+    60→  const tenantCount = await db.tenant.count();
+    61→  if (tenantCount === 0) {
+    62→    await seedDemoTenants();
+    63→  }
+    64→
+    65→  // Phase 3 upgrade path — also covers databases seeded before Phase 3 existed.
+    66→  await upgradeTenantsForPhase3();
+    67→
+    68→  // Phase 4 upgrade path — Smart Module (weather, events, rules, rich history).
+    69→  await upgradeTenantsForPhase4();
+    70→
+    71→  // Phase 5 upgrade path — Waste Tracking history (scale/POS logs with real
+    72→  // recipe-standard analysis snapshots).
+    73→  await upgradeTenantsForPhase5();
+    74→}
+    75→
+    76→/* ------------------------------ shared helpers ------------------------------ */
+    77→
+    78→function daysAgo(n: number, hourOffset = 0): Date {
+    79→  return new Date(Date.now() - n * 24 * 60 * 60 * 1000 - hourOffset * 60 * 60 * 1000);
+    80→}
+    81→
+    82→function minutesAgo(n: number): Date {
+    83→  return new Date(Date.now() - n * 60 * 1000);
+    84→}
+    85→
+    86→function round2(v: number): number {
+    87→  return Math.round(v * 100) / 100;
+    88→}
+    89→
+    90→function tableToken(): string {
+    91→  return randomBytes(8).toString("hex");
+    92→}
+    93→
+    94→interface SeedItem {
+    95→  name: string;
+    96→  nameAr: string;
+    97→  nameFr: string;
+    98→  description: string;
+    99→  descriptionAr: string;
+   100→  descriptionFr: string;
+   101→  price: number;
+   102→  imageUrl?: string;
+   103→  trackStock?: boolean;
+   104→  stockCount?: number;
+   105→  lowStockAt?: number;
+   106→}
+   107→
+   108→interface CategorySpec {
+   109→  name: string;
+   110→  nameAr: string;
+   111→  nameFr: string;
+   112→  items: SeedItem[];
+   113→}
+   114→
+   115→const IMG = {
+   116→  espresso: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/8a5d0db8471c.jpg",
+   117→  cappuccino: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/782296dc750a.jpg",
+   118→  flatwhite: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/cad170281af5.jpg",
+   119→  icedlatte: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/cf70890f57a0.jpg",
+   120→  coldbrew: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/03d70550d186.jpg",
+   121→  matcha: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/91173517535b.jpg",
+   122→  orangejuice: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/f86194bcc6ee.jpg",
+   123→  minttea: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/fce81282ca32.jpg",
+   124→  smoothie: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/26058dcb7358.jpg",
+   125→  croissant: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/5f1c7103fa3e.jpg",
+   126→  applepie: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/cae5e3fbbea4.jpg",
+   127→  clubsandwich: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/dcf9722e33c6.jpg",
+   128→  caesarsalad: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/3655351111ca.jpg",
+   129→  panini: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/31bbce5e9c2c.jpg",
+   130→  cheesecake: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/4e37b8eb9cf6.jpg",
+   131→  brownie: "https://z-cdn.chatglm.cn/image-search-mcp/images-ppt/ba38485244eb.jpg",
+   132→};
+   133→
+   134→const CUSTOMERS = [
+   135→  "Ada N.", "Tunde A.", "Zainab M.", "Emeka O.", "Fatima B.", "Kofi D.",
+   136→  "Aisha S.", "Yusuf I.", "Chidi N.", "Ngozi E.", "Ifeoma K.", "Segun T.",
+   137→];
+   138→
+   139→/** The flagship demo café's full trilingual menu. */
+   140→const BREWHOUSE_MENU: CategorySpec[] = [
+   141→  {
+   142→    name: "Coffee",
+   143→    nameAr: "قهوة",
+   144→    nameFr: "Café",
+   145→    items: [
+   146→      { name: "Espresso", nameAr: "إسبريسو", nameFr: "Espresso", description: "Double shot of single-origin espresso", descriptionAr: "جرعة مزدوجة من قهوة أحادية المنشأ", descriptionFr: "Double shot d'espresso d'origine unique", price: 16, imageUrl: IMG.espresso },
+   147→      { name: "Cappuccino", nameAr: "كابتشينو", nameFr: "Cappuccino", description: "Classic with velvety foam and cocoa dust", descriptionAr: "كلاسيكي برغوة مخملية ورشّة كاكاو", descriptionFr: "Classique, mousse veloutée et cacao", price: 22, imageUrl: IMG.cappuccino },
+   148→      { name: "Flat White", nameAr: "فلات وايت", nameFr: "Flat White", description: "Double ristretto under silk microfoam", descriptionAr: "ريستريتو مزدوج تحت رغوة حريرية", descriptionFr: "Double ristretto sous micro-mousse soyeuse", price: 24, imageUrl: IMG.flatwhite },
+   149→      { name: "Iced Caramel Latte", nameAr: "لاتيه كراميل مثلج", nameFr: "Latte caramel glacé", description: "Espresso, cold milk, caramel and ice", descriptionAr: "إسبريسو مع حليب بارد وكراميل وثلج", descriptionFr: "Espresso, lait froid, caramel et glace", price: 28, imageUrl: IMG.icedlatte },
+   150→      { name: "Cold Brew", nameAr: "كولد برو", nameFr: "Cold Brew", description: "18-hour slow-steeped, served over ice", descriptionAr: "منقوع بارد لمدة 18 ساعة يُقدَّم مع الثلج", descriptionFr: "Infusion à froid 18h, servie sur glace", price: 26, imageUrl: IMG.coldbrew },
+   151→      { name: "Iced Matcha Latte", nameAr: "لاتيه ماتشا مثلج", nameFr: "Latte matcha glacé", description: "Ceremonial matcha with cold milk", descriptionAr: "ماتشا يابانية فاخرة مع حليب بارد", descriptionFr: "Matcha cérémoniel au lait froid", price: 30, imageUrl: IMG.matcha },
+   152→    ],
+   153→  },
+   154→  {
+   155→    name: "Refreshments",
+   156→    nameAr: "مشروبات منعشة",
+   157→    nameFr: "Boissons fraîches",
+   158→    items: [
+   159→      { name: "Fresh Orange Juice", nameAr: "عصير برتقال طازج", nameFr: "Jus d'orange frais", description: "Squeezed to order", descriptionAr: "يُعصر طازجاً عند الطلب", descriptionFr: "Pressé à la commande", price: 20, imageUrl: IMG.orangejuice },
+   160→      { name: "Moroccan Mint Tea", nameAr: "أتاي بالنعناع", nameFr: "Thé à la menthe", description: "Traditional sweet Moroccan mint tea", descriptionAr: "أتاي مغربي تقليدي بالنعناع", descriptionFr: "Thé à la menthe marocain sucré", price: 15, imageUrl: IMG.minttea },
+   161→      { name: "Berry Smoothie", nameAr: "سموذي التوت", nameFr: "Smoothie aux fruits rouges", description: "Mixed berries, banana and yogurt", descriptionAr: "خليط من التوت والموز والزبادي", descriptionFr: "Fruits rouges, banane et yaourt", price: 26, imageUrl: IMG.smoothie },
+   162→    ],
+   163→  },
+   164→  {
+   165→    name: "Bakery",
+   166→    nameAr: "مخبوزات",
+   167→    nameFr: "Boulangerie",
+   168→    items: [
+   169→      { name: "Butter Croissant", nameAr: "كرواسان بالزبدة", nameFr: "Croissant au beurre", description: "Baked fresh every morning", descriptionAr: "يُخبز طازجاً كل صباح", descriptionFr: "Cuit frais chaque matin", price: 12, imageUrl: IMG.croissant, trackStock: true, stockCount: 24, lowStockAt: 6 },
+   170→      { name: "Apple Pie", nameAr: "فطيرة التفاح", nameFr: "Tarte aux pommes", description: "Warm, with a hint of cinnamon", descriptionAr: "دافئة مع لمسة قرفة", descriptionFr: "Tiède, avec une pointe de cannelle", price: 18, imageUrl: IMG.applepie },
+   171→    ],
+   172→  },
+   173→  {
+   174→    name: "From the Kitchen",
+   175→    nameAr: "من المطبخ",
+   176→    nameFr: "De la cuisine",
+   177→    items: [
+   178→      { name: "Club Sandwich", nameAr: "كلوب ساندويتش", nameFr: "Club sandwich", description: "Triple-decker with fries", descriptionAr: "طبقات ثلاث مع البطاطس المقلية", descriptionFr: "Triple étage avec frites", price: 42, imageUrl: IMG.clubsandwich },
+   179→      { name: "Caesar Salad", nameAr: "سلطة سيزر بالدجاج", nameFr: "Salade César au poulet", description: "Grilled chicken, parmesan, croutons", descriptionAr: "دجاج مشوي وجبن بارميزان وخبز محمّص", descriptionFr: "Poulet grillé, parmesan, croûtons", price: 45, imageUrl: IMG.caesarsalad },
+   180→      { name: "Chicken Panini", nameAr: "بانيني الدجاج", nameFr: "Panini au poulet", description: "Grilled with mozzarella", descriptionAr: "مشوي مع جبن الموزاريلا", descriptionFr: "Grillé au mozzarella", price: 38, imageUrl: IMG.panini },
+   181→    ],
+   182→  },
+   183→  {
+   184→    name: "Desserts",
+   185→    nameAr: "حلويات",
+   186→    nameFr: "Desserts",
+   187→    items: [
+   188→      { name: "Blueberry Cheesecake", nameAr: "تشيز كيك بالتوت الأزرق", nameFr: "Cheesecake aux myrtilles", description: "New York style", descriptionAr: "على الطريقة النيويوركية", descriptionFr: "Style New York", price: 28, imageUrl: IMG.cheesecake, trackStock: true, stockCount: 6, lowStockAt: 5 },
+   189→      { name: "Chocolate Brownie", nameAr: "براوني بالشوكولاتة", nameFr: "Brownie au chocolat", description: "Warm, with walnuts", descriptionAr: "دافئ مع الجوز", descriptionFr: "Tiède, aux noix", price: 24, imageUrl: IMG.brownie, trackStock: true, stockCount: 3, lowStockAt: 5 },
+   190→    ],
+   191→  },
+   192→];
+   193→
+   194→/** Simple menu for secondary demo cafés / new registrations (English only). */
+   195→const STARTER_MENU: CategorySpec[] = [
+   196→  {
+   197→    name: "Coffee",
+   198→    nameAr: "قهوة",
+   199→    nameFr: "Café",
+   200→    items: [
+   201→      { name: "Espresso", nameAr: "إسبريسو", nameFr: "Espresso", description: "Double shot, single origin", descriptionAr: "جرعة مزدوجة من قهوة أحادية المنشأ", descriptionFr: "Double shot, origine unique", price: 3.0 },
+   202→      { name: "Cortado", nameAr: "كورتادو", nameFr: "Cortado", description: "Equal parts espresso and steamed milk", descriptionAr: "أجزاء متساوية من الإسبريسو والحليب المبخر", descriptionFr: "Espresso et lait vapeur à parts égales", price: 3.8 },
+   203→      { name: "Cappuccino", nameAr: "كابتشينو", nameFr: "Cappuccino", description: "Classic, dusted with cocoa", descriptionAr: "كلاسيكي مع رشّة كاكاو", descriptionFr: "Classique, saupoudré de cacao", price: 4.2 },
+   204→      { name: "Flat White", nameAr: "فلات وايت", nameFr: "Flat White", description: "Velvet microfoam over a double ristretto", descriptionAr: "رغوة مخملية فوق ريستريتو مزدوج", descriptionFr: "Micro-mousse sur double ristretto", price: 4.5 },
+   205→      { name: "Cold Brew", nameAr: "كولد برو", nameFr: "Cold Brew", description: "18-hour slow steep, served black", descriptionAr: "منقوع بارد لمدة 18 ساعة", descriptionFr: "Infusion à froid 18h", price: 4.8 },
+   206→      { name: "Iced Matcha Latte", nameAr: "لاتيه ماتشا مثلج", nameFr: "Latte matcha glacé", description: "Ceremonial grade matcha", descriptionAr: "ماتشا درجة احتفالية", descriptionFr: "Matcha de grade cérémoniel", price: 5.2 },
+   207→      { name: "Butter Croissant", nameAr: "كرواسان بالزبدة", nameFr: "Croissant au beurre", description: "Laminated and baked every morning", descriptionAr: "يُخبز طازجاً كل صباح", descriptionFr: "Feuilleté, cuit chaque matin", price: 3.2 },
+   208→      { name: "Banana Bread", nameAr: "كيك الموز", nameFr: "Gâteau à la banane", description: "Warm, with honey butter", descriptionAr: "دافئ مع زبدة العسل", descriptionFr: "Tiède, beurre de miel", price: 3.5 },
+   209→    ],
+   210→  },
+   211→];
+   212→
+   213→interface SeededMenu {
+   214→  items: { id: string; name: string; nameAr: string | null; nameFr: string | null; price: number }[];
+   215→}
+   216→
+   217→async function seedMenu(tenantId: string, spec: CategorySpec[]): Promise<SeededMenu> {
+   218→  const items: SeededMenu["items"] = [];
+   219→  for (let c = 0; c < spec.length; c++) {
+   220→    const cat = spec[c];
+   221→    const createdCat = await db.category.create({
+   222→      data: {
+   223→        tenantId,
+   224→        name: cat.name,
+   225→        nameAr: cat.nameAr,
+   226→        nameFr: cat.nameFr,
+   227→        sortOrder: c,
+   228→      },
+   229→    });
+   230→    for (let i = 0; i < cat.items.length; i++) {
+   231→      const it = cat.items[i];
+   232→      const created = await db.menuItem.create({
+   233→        data: {
+   234→          tenantId,
+   235→          categoryId: createdCat.id,
+   236→          name: it.name,
+   237→          nameAr: it.nameAr,
+   238→          nameFr: it.nameFr,
+   239→          description: it.description,
+   240→          descriptionAr: it.descriptionAr,
+   241→          descriptionFr: it.descriptionFr,
+   242→          price: it.price,
+   243→          imageUrl: it.imageUrl ?? null,
+   244→          sortOrder: i,
+   245→          trackStock: it.trackStock ?? false,
+   246→          stockCount: it.stockCount ?? 0,
+   247→          lowStockAt: it.lowStockAt ?? 5,
+   248→        },
+   249→      });
+   250→      items.push({ id: created.id, name: created.name, nameAr: created.nameAr, nameFr: created.nameFr, price: created.price });
+   251→    }
+   252→  }
+   253→  return { items };
+   254→}
+   255→
+   256→async function seedTables(tenantId: string, count: number, fixedTokens?: string[]): Promise<string[]> {
+   257→  const ids: string[] = [];
+   258→  for (let n = 1; n <= count; n++) {
+   259→    const t = await db.cafeTable.create({
+   260→      data: {
+   261→        tenantId,
+   262→        number: n,
+   263→        seats: n % 3 === 0 ? 4 : 2,
+   264→        qrToken: fixedTokens?.[n - 1] ?? tableToken(),
+   265→      },
+   266→    });
+   267→    ids.push(t.id);
+   268→  }
+   269→  return ids;
+   270→}
+   271→
+   272→interface SeededOrderSpec {
+   273→  status: string;
+   274→  paymentStatus?: "UNPAID" | "PAID";
+   275→  paymentMethod?: string | null;
+   276→  createdAt: Date;
+   277→  tableId?: string | null;
+   278→  tableNumber?: number | null;
+   279→  customerName?: string;
+   280→  withInvoice?: boolean;
+   281→  orderType?: "DINE_IN" | "TAKEAWAY";
+   282→}
+   283→
+   284→const PAYMENT_METHOD_POOL = ["CASH", "CARD", "MOBILE"];
+   285→
+   286→/** Creates an order (+ invoice) with a fully localized snapshot, exactly like the live app would. */
+   287→async function seedOrder(
+   288→  tenant: { id: string; name: string; currency: string; taxRate: number; address: string | null; phone: string | null },
+   289→  menu: SeededMenu,
+   290→  counters: { order: number; invoice: number },
+   291→  picks: { index: number; qty: number }[],
+   292→  spec: SeededOrderSpec
+   293→): Promise<void> {
+   294→  const items = picks.map((p) => {
+   295→    const it = menu.items[p.index % menu.items.length];
+   296→    return { menuItemId: it.id, name: it.name, nameAr: it.nameAr, nameFr: it.nameFr, qty: p.qty, price: it.price, notes: null };
+   297→  });
+   298→  const subtotal = round2(items.reduce((s, i) => s + i.price * i.qty, 0));
+   299→  const taxAmount = round2((subtotal * tenant.taxRate) / 100);
+   300→  const total = round2(subtotal + taxAmount);
+   301→  const paymentStatus = spec.paymentStatus ?? "PAID";
+   302→  const paymentMethod =
+   303→    spec.paymentMethod !== undefined
+   304→      ? spec.paymentMethod
+   305→      : paymentStatus === "PAID"
+   306→        ? PAYMENT_METHOD_POOL[Math.floor(Math.random() * PAYMENT_METHOD_POOL.length)]
+   307→        : null;
+   308→  const tableNumber = spec.tableNumber ?? null;
+   309→
+   310→  const order = await db.order.create({
+   311→    data: {
+   312→      tenantId: tenant.id,
+   313→      tableId: spec.tableId ?? null,
+   314→      orderNumber: counters.order++,
+   315→      customerName: spec.customerName ?? (tableNumber != null ? `Table ${tableNumber}` : CUSTOMERS[Math.floor(Math.random() * CUSTOMERS.length)]),
+   316→      orderType: spec.orderType ?? "DINE_IN",
+   317→      status: spec.status,
+   318→      paymentStatus,
+   319→      paymentMethod,
+   320→      paidAt: paymentStatus === "PAID" ? spec.createdAt : null,
+   321→      total,
+   322→      itemsJson: JSON.stringify(items),
+   323→      createdAt: spec.createdAt,
+   324→      updatedAt: spec.createdAt,
+   325→    },
+   326→  });
+   327→
+   328→  if (spec.withInvoice !== false) {
+   329→    const content = {
+   330→      tenantName: tenant.name,
+   331→      tenantAddress: tenant.address,
+   332→      tenantPhone: tenant.phone,
+   333→      currency: tenant.currency,
+   334→      orderNumber: order.orderNumber,
+   335→      orderType: spec.orderType ?? "DINE_IN",
+   336→      tableNumber,
+   337→      tableLabel: null,
+   338→      items,
+   339→      subtotal,
+   340→      taxRate: tenant.taxRate,
+   341→      taxAmount,
+   342→      total,
+   343→      status: paymentStatus,
+   344→      createdAt: spec.createdAt.toISOString(),
+   345→    };
+   346→    await db.invoice.create({
+   347→      data: {
+   348→        tenantId: tenant.id,
+   349→        orderId: order.id,
+   350→        number: counters.invoice++,
+   351→        subtotal,
+   352→        taxRate: tenant.taxRate,
+   353→        taxAmount,
+   354→        total,
+   355→        currency: tenant.currency,
+   356→        status: paymentStatus,
+   357→        contentJson: JSON.stringify(content),
+   358→        createdAt: spec.createdAt,
+   359→      },
+   360→    });
+   361→  }
+   362→}
+   363→
+   364→function randomPicks(itemCount: number, max: number): { index: number; qty: number }[] {
+   365→  const n = 1 + Math.floor(Math.random() * 3);
+   366→  const picks: { index: number; qty: number }[] = [];
+   367→  for (let i = 0; i < n; i++) {
+   368→    picks.push({ index: Math.floor(Math.random() * itemCount), qty: 1 + Math.floor(Math.random() * 2) });
+   369→  }
+   370→  return picks;
+   371→}
+   372→
+   373→/* ------------------------------ Phase 3: inventory seed ------------------------------ */
+   374→
+   375→interface SeedIngredient {
+   376→  name: string;
+   377→  nameAr: string;
+   378→  nameFr: string;
+   379→  unit: "g" | "ml" | "unit";
+   380→  unitCost: number;
+   381→  stockQty: number;
+   382→  lowStockAt: number;
+   383→}
+   384→
+   385→/** recipe = menu item name → [ingredient name, qty per serving][] */
+   386→type SeedRecipes = Record<string, [string, number][]>;
+   387→
+   388→/** Flagship demo café inventory (MAD unit costs). Orange + Banana intentionally low. */
+   389→const BREWHOUSE_INGREDIENTS: SeedIngredient[] = [
+   390→  { name: "Espresso Beans", nameAr: "حبوب الإسبريسو", nameFr: "Grains d'espresso", unit: "g", unitCost: 0.15, stockQty: 8500, lowStockAt: 2000 },
+   391→  { name: "Milk", nameAr: "الحليب", nameFr: "Lait", unit: "ml", unitCost: 0.02, stockQty: 32000, lowStockAt: 8000 },
+   392→  { name: "Caramel Syrup", nameAr: "شراب الكراميل", nameFr: "Sirop de caramel", unit: "ml", unitCost: 0.08, stockQty: 2800, lowStockAt: 800 },
+   393→  { name: "Matcha Powder", nameAr: "مسحوق الماتشا", nameFr: "Poudre de matcha", unit: "g", unitCost: 0.6, stockQty: 1400, lowStockAt: 400 },
+   394→  { name: "Orange", nameAr: "برتقال", nameFr: "Orange", unit: "unit", unitCost: 1.2, stockQty: 36, lowStockAt: 40 },
+   395→  { name: "Mint Tea", nameAr: "شاي أخضر بالنعناع", nameFr: "Thé vert à la menthe", unit: "g", unitCost: 0.1, stockQty: 2200, lowStockAt: 500 },
+   396→  { name: "Berry Mix", nameAr: "خليط التوت", nameFr: "Mix de fruits rouges", unit: "g", unitCost: 0.04, stockQty: 4800, lowStockAt: 1500 },
+   397→  { name: "Banana", nameAr: "موز", nameFr: "Banane", unit: "unit", unitCost: 1.0, stockQty: 22, lowStockAt: 25 },
+   398→  { name: "Yogurt", nameAr: "زبادي", nameFr: "Yaourt", unit: "ml", unitCost: 0.015, stockQty: 9000, lowStockAt: 3000 },
+   399→  { name: "Croissant Dough", nameAr: "عجين الكرواسان", nameFr: "Pâte à croissant", unit: "unit", unitCost: 3.5, stockQty: 45, lowStockAt: 12 },
+   400→  { name: "Apple Filling", nameAr: "حشوة التفاح", nameFr: "Garniture pomme", unit: "g", unitCost: 0.03, stockQty: 3800, lowStockAt: 1000 },
+   401→  { name: "Bread Slice", nameAr: "شريحة خبز", nameFr: "Tranche de pain", unit: "unit", unitCost: 0.8, stockQty: 110, lowStockAt: 30 },
+   402→  { name: "Chicken Breast", nameAr: "صدر دجاج", nameFr: "Blanc de poulet", unit: "g", unitCost: 0.09, stockQty: 5800, lowStockAt: 2000 },
+   403→  { name: "Parmesan", nameAr: "جبن بارميزان", nameFr: "Parmesan", unit: "g", unitCost: 0.35, stockQty: 1400, lowStockAt: 400 },
+   404→  { name: "Lettuce", nameAr: "خس", nameFr: "Laitue", unit: "g", unitCost: 0.02, stockQty: 3600, lowStockAt: 1000 },
+   405→  { name: "Mozzarella", nameAr: "جبن موزاريلا", nameFr: "Mozzarella", unit: "g", unitCost: 0.12, stockQty: 2400, lowStockAt: 800 },
+   406→  { name: "Cream Cheese", nameAr: "جبن كريمي", nameFr: "Fromage à la crème", unit: "g", unitCost: 0.08, stockQty: 2900, lowStockAt: 800 },
+   407→  { name: "Chocolate", nameAr: "شوكولاتة", nameFr: "Chocolat", unit: "g", unitCost: 0.1, stockQty: 2400, lowStockAt: 800 },
+   408→  { name: "Walnut", nameAr: "جوز", nameFr: "Noix", unit: "g", unitCost: 0.25, stockQty: 900, lowStockAt: 300 },
+   409→  { name: "Sugar", nameAr: "سكر", nameFr: "Sucre", unit: "g", unitCost: 0.008, stockQty: 9500, lowStockAt: 2000 },
+   410→];
+   411→
+   412→const BREWHOUSE_RECIPES: SeedRecipes = {
+   413→  Espresso: [["Espresso Beans", 18]],
+   414→  Cappuccino: [["Espresso Beans", 18], ["Milk", 150]],
+   415→  "Flat White": [["Espresso Beans", 18], ["Milk", 160]],
+   416→  "Iced Caramel Latte": [["Espresso Beans", 18], ["Milk", 200], ["Caramel Syrup", 25]],
+   417→  "Cold Brew": [["Espresso Beans", 30]],
+   418→  "Iced Matcha Latte": [["Matcha Powder", 6], ["Milk", 200]],
+   419→  "Fresh Orange Juice": [["Orange", 3]],
+   420→  "Moroccan Mint Tea": [["Mint Tea", 12], ["Sugar", 15]],
+   421→  "Berry Smoothie": [["Berry Mix", 120], ["Banana", 1], ["Yogurt", 150]],
+   422→  "Butter Croissant": [["Croissant Dough", 1]],
+   423→  "Apple Pie": [["Apple Filling", 150]],
+   424→  "Club Sandwich": [["Chicken Breast", 120], ["Bread Slice", 3]],
+   425→  "Caesar Salad": [["Chicken Breast", 100], ["Parmesan", 20], ["Lettuce", 120]],
+   426→  "Chicken Panini": [["Chicken Breast", 100], ["Mozzarella", 40], ["Bread Slice", 2]],
+   427→  "Blueberry Cheesecake": [["Cream Cheese", 90], ["Berry Mix", 30]],
+   428→  "Chocolate Brownie": [["Chocolate", 60], ["Walnut", 20]],
+   429→};
+   430→
+   431→/** Starter inventory for secondary demo cafés and freshly registered cafés. */
+   432→const STARTER_INGREDIENTS: SeedIngredient[] = [
+   433→  { name: "Coffee Beans", nameAr: "حبوب القهوة", nameFr: "Grains de café", unit: "g", unitCost: 0.02, stockQty: 6000, lowStockAt: 1500 },
+   434→  { name: "Milk", nameAr: "الحليب", nameFr: "Lait", unit: "ml", unitCost: 0.003, stockQty: 20000, lowStockAt: 5000 },
+   435→  { name: "Sugar", nameAr: "سكر", nameFr: "Sucre", unit: "g", unitCost: 0.002, stockQty: 8000, lowStockAt: 2000 },
+   436→  { name: "Matcha Powder", nameAr: "مسحوق الماتشا", nameFr: "Poudre de matcha", unit: "g", unitCost: 0.08, stockQty: 900, lowStockAt: 250 },
+   437→  { name: "Croissant Dough", nameAr: "عجين الكرواسان", nameFr: "Pâte à croissant", unit: "unit", unitCost: 0.6, stockQty: 60, lowStockAt: 15 },
+   438→  { name: "Banana", nameAr: "موز", nameFr: "Banane", unit: "unit", unitCost: 0.3, stockQty: 40, lowStockAt: 12 },
+   439→];
+   440→
+   441→const STARTER_RECIPES: SeedRecipes = {
+   442→  Espresso: [["Coffee Beans", 18]],
+   443→  Cortado: [["Coffee Beans", 18], ["Milk", 60]],
+   444→  Cappuccino: [["Coffee Beans", 18], ["Milk", 150]],
+   445→  "Flat White": [["Coffee Beans", 18], ["Milk", 160]],
+   446→  "Cold Brew": [["Coffee Beans", 30]],
+   447→  "Iced Matcha Latte": [["Matcha Powder", 6], ["Milk", 200]],
+   448→  "Butter Croissant": [["Croissant Dough", 1]],
+   449→  "Banana Bread": [["Banana", 1], ["Sugar", 20]],
+   450→};
+   451→
+   452→/** Creates ingredients, links recipes to the tenant's menu items, and logs a few movements. */
+   453→async function seedInventory(
+   454→  tenantId: string,
+   455→  actorName: string,
+   456→  ingredients: SeedIngredient[],
+   457→  recipes: SeedRecipes
+   458→): Promise<void> {
+   459→  const idByName = new Map<string, string>();
+   460→  for (const ing of ingredients) {
+   461→    const created = await db.ingredient.create({
+   462→      data: {
+   463→        tenantId,
+   464→        name: ing.name,
+   465→        nameAr: ing.nameAr,
+   466→        nameFr: ing.nameFr,
+   467→        unit: ing.unit,
+   468→        unitCost: ing.unitCost,
+   469→        stockQty: ing.stockQty,
+   470→        lowStockAt: ing.lowStockAt,
+   471→      },
+   472→    });
+   473→    idByName.set(created.name, created.id);
+   474→  }
+   475→
+   476→  const menuItems = await db.menuItem.findMany({ where: { tenantId } });
+   477→  for (const item of menuItems) {
+   478→    const recipe = recipes[item.name];
+   479→    if (!recipe) continue;
+   480→    for (const [ingName, qty] of recipe) {
+   481→      const ingredientId = idByName.get(ingName);
+   482→      if (!ingredientId) continue;
+   483→      await db.recipeItem.create({ data: { menuItemId: item.id, ingredientId, qty } });
+   484→    }
+   485→  }
+   486→
+   487→  // A few historical restock movements + two order consumptions for the log.
+   488→  const sample = ingredients.slice(0, 4);
+   489→  for (let i = 0; i < sample.length; i++) {
+   490→    const ingredientId = idByName.get(sample[i].name)!;
+   491→    await db.stockMovement.create({
+   492→      data: {
+   493→        tenantId,
+   494→        ingredientId,
+   495→        delta: round2(sample[i].stockQty * 0.4),
+   496→        reason: "RESTOCK",
+   497→        note: "Weekly supplier delivery",
+   498→        actorName,
+   499→        createdAt: daysAgo(4 + i),
+   500→      },
+   501→    });
+   502→  }
+   503→  const consumed = ["Espresso Beans", "Milk"].filter((n) => idByName.has(n));
+   504→  for (let i = 0; i < consumed.length; i++) {
+   505→    await db.stockMovement.create({
+   506→      data: {
+   507→        tenantId,
+   508→        ingredientId: idByName.get(consumed[i])!,
+   509→        delta: consumed[i] === "Espresso Beans" ? -540 : -3600,
+   510→        reason: "ORDER",
+   511→        note: "Auto-deducted by customer orders",
+   512→        actorName: "CafePulse",
+   513→        createdAt: daysAgo(1, 3 + i),
+   514→      },
+   515→    });
+   516→  }
+   517→}
+   518→
+   519→/**
+   520→ * Idempotent Phase 3 upgrade for tenants that pre-date the inventory system:
+   521→ * seeds ingredients/recipes when a tenant has none, and backfills payment
+   522→ * methods on paid orders created before payment tracking existed.
+   523→ */
+   524→async function upgradeTenantsForPhase3(): Promise<void> {
+   525→  const tenants = await db.tenant.findMany({
+   526→    where: { ingredients: { none: {} } },
+   527→    include: { users: { where: { role: "OWNER" }, take: 1 } },
+   528→  });
+   529→  for (const tenant of tenants) {
+   530→    const actorName = tenant.users[0]?.name ?? "Owner";
+   531→    if (tenant.slug === "brewhouse-coffee-lab") {
+   532→      await seedInventory(tenant.id, actorName, BREWHOUSE_INGREDIENTS, BREWHOUSE_RECIPES);
+   533→    } else {
+   534→      await seedInventory(tenant.id, actorName, STARTER_INGREDIENTS, STARTER_RECIPES);
+   535→    }
+   536→  }
+   537→
+   538→  const paidOrders = await db.order.findMany({
+   539→    where: { paymentStatus: "PAID", paymentMethod: null },
+   540→    select: { id: true },
+   541→  });
+   542→  for (const o of paidOrders) {
+   543→    await db.order.update({
+   544→      where: { id: o.id },
+   545→      data: { paymentMethod: PAYMENT_METHOD_POOL[Math.floor(Math.random() * PAYMENT_METHOD_POOL.length)] },
+   546→    });
+   547→  }
+   548→}
+   549→
+   550→/* ------------------------------ Phase 4: Smart Module seed ------------------------------ */
+   551→
+   552→const COLD_HINTS = ["iced", "cold brew", "juice", "smoothie", "frappe", "soda", "lemonade"];
+   553→const HOT_HINTS = ["espresso", "cappuccino", "latte", "tea", "mocha", "flat white", "cortado", "hot chocolate", "americano", "macchiato"];
+   554→
+   555→/** Deterministic weather-sensitivity classification for a menu item name. */
+   556→function tempPreferenceFor(name: string): "HOT" | "COLD" | "NEUTRAL" {
+   557→  const n = name.toLowerCase();
+   558→  if (COLD_HINTS.some((h) => n.includes(h))) return "COLD";
+   559→  if (HOT_HINTS.some((h) => n.includes(h))) return "HOT";
+   560→  return "NEUTRAL";
+   561→}
+   562→
+   563→/** One-time HOT/COLD classification (never overrides a non-neutral value). */
+   564→async function applyTempPreferences(tenantId: string): Promise<void> {
+   565→  const items = await db.menuItem.findMany({
+   566→    where: { tenantId },
+   567→    select: { id: true, name: true, tempPreference: true },
+   568→  });
+   569→  for (const item of items) {
+   570→    const pref = tempPreferenceFor(item.name);
+   571→    if (item.tempPreference === "NEUTRAL" && pref !== "NEUTRAL") {
+   572→      await db.menuItem.update({ where: { id: item.id }, data: { tempPreference: pref } });
+   573→    }
+   574→  }
+   575→}
+   576→
+   577→function dayFromNow(n: number): Date {
+   578→  const d = new Date();
+   579→  d.setHours(0, 0, 0, 0);
+   580→  d.setDate(d.getDate() + n);
+   581→  return d;
+   582→}
+   583→
+   584→/** Seeds the Smart Module for one tenant: temp prefs, weather, events, pricing rules. */
+   585→async function seedSmartModule(tenantId: string, flagship: boolean): Promise<void> {
+   586→  await applyTempPreferences(tenantId);
+   587→  await ensureWeatherCoverage(tenantId, 0, 13);
+   588→
+   589→  // Upcoming calendar events that shift demand (seeded once).
+   590→  if ((await db.calendarEvent.count({ where: { tenantId } })) === 0) {
+   591→    await db.calendarEvent.createMany({
+   592→      data: [
+   593→        {
+   594→          tenantId,
+   595→          date: dayFromNow(2),
+   596→          title: flagship ? "Casablanca Marathon" : "Local Marathon",
+   597→          impactFactor: 1.4,
+   598→          notes: "Street closures and runner traffic",
+   599→        },
+   600→        {
+   601→          tenantId,
+   602→          date: dayFromNow(5),
+   603→          title: flagship ? "Jazz Festival in the Park" : "Food Festival",
+   604→          impactFactor: 1.6,
+   605→          notes: "Large evening crowds expected",
+   606→        },
+   607→      ],
+   608→    });
+   609→  }
+   610→
+   611→  // Starter dynamic pricing rules (seeded once).
+   612→  if ((await db.pricingRule.count({ where: { tenantId } })) === 0) {
+   613→    if (flagship) {
+   614→      const bakery = await db.category.findFirst({
+   615→        where: { tenantId, name: { contains: "Bakery" } },
+   616→      });
+   617→      await db.pricingRule.create({
+   618→        data: {
+   619→          tenantId, name: "Morning Rush Premium", trigger: "PEAK_HOURS",
+   620→          daysOfWeek: "1,2,3,4,5", startMinute: 480, endMinute: 600,
+   621→          scope: "HIGH_MARGIN", marginThreshold: 65, adjustmentPct: 5, minMarginPct: 50,
+   622→          priority: 10, isActive: true,
+   623→        },
+   624→      });
+   625→      await db.pricingRule.create({
+   626→        data: {
+   627→          tenantId, name: "Afternoon Happy Hour", trigger: "LOW_DEMAND",
+   628→          daysOfWeek: "0,1,2,3,4,5,6", startMinute: 900, endMinute: 1050,
+   629→          scope: "HIGH_MARGIN", marginThreshold: 55, adjustmentPct: -15, minMarginPct: 35,
+   630→          priority: 5, isActive: true,
+   631→        },
+   632→      });
+   633→      if (bakery) {
+   634→        await db.pricingRule.create({
+   635→          data: {
+   636→            tenantId, name: "Weekend Bakery Deal", trigger: "SCHEDULE",
+   637→            daysOfWeek: "0,6", startMinute: 960, endMinute: 1140,
+   638→            scope: "CATEGORY", categoryId: bakery.id, marginThreshold: 50,
+   639→            adjustmentPct: -10, minMarginPct: 25, priority: 3, isActive: true,
+   640→          },
+   641→        });
+   642→      }
+   643→    } else {
+   644→      await db.pricingRule.create({
+   645→        data: {
+   646→          tenantId, name: "Afternoon Happy Hour", trigger: "LOW_DEMAND",
+   647→          daysOfWeek: "0,1,2,3,4,5,6", startMinute: 900, endMinute: 1020,
+   648→          scope: "HIGH_MARGIN", marginThreshold: 50, adjustmentPct: -10, minMarginPct: 30,
+   649→          priority: 5, isActive: true,
+   650→        },
+   651→      });
+   652→    }
+   653→  }
+   654→}
+   655→
+   656→/** Backfills a rich ~56-day sales history for the flagship demo café so the
+   657→ *  forecasting engine has enough signal for high-confidence predictions. */
+   658→async function seedExtendedHistory(tenantId: string): Promise<void> {
+   659→  if ((await db.order.count({ where: { tenantId } })) >= 120) return; // already rich
+   660→
+   661→  const tenant = await db.tenant.findUnique({ where: { id: tenantId } });
+   662→  if (!tenant) return;
+   663→  const [items, tables] = await Promise.all([
+   664→    db.menuItem.findMany({ where: { tenantId }, orderBy: { sortOrder: "asc" } }),
+   665→    db.cafeTable.findMany({ where: { tenantId } }),
+   666→  ]);
+   667→  if (!items.length) return;
+   668→
+   669→  const menu: SeededMenu = {
+   670→    items: items.map((i) => ({ id: i.id, name: i.name, nameAr: i.nameAr, nameFr: i.nameFr, price: i.price })),
+   671→  };
+   672→  const tenantCtx = {
+   673→    id: tenant.id, name: tenant.name, currency: tenant.currency,
+   674→    taxRate: tenant.taxRate, address: tenant.address, phone: tenant.phone,
+   675→  };
+   676→  const [maxOrder, maxInvoice] = await Promise.all([
+   677→    db.order.aggregate({ where: { tenantId }, _max: { orderNumber: true } }),
+   678→    db.invoice.aggregate({ where: { tenantId }, _max: { number: true } }),
+   679→  ]);
+   680→  const counters = {
+   681→    order: (maxOrder._max.orderNumber ?? 1000) + 1,
+   682→    invoice: (maxInvoice._max.number ?? 0) + 1,
+   683→  };
+   684→
+   685→  const HOURS = [8, 9, 10, 12, 13, 14, 16, 17, 18];
+   686→  for (let daysBack = 56; daysBack >= 1; daysBack--) {
+   687→    const day = new Date(Date.now() - daysBack * 86_400_000);
+   688→    const weekend = day.getDay() === 0 || day.getDay() === 6;
+   689→    const ordersToday = weekend ? 5 + Math.floor(Math.random() * 4) : 3 + Math.floor(Math.random() * 3);
+   690→    for (let o = 0; o < ordersToday; o++) {
+   691→      const createdAt = new Date(day);
+   692→      createdAt.setHours(HOURS[Math.floor(Math.random() * HOURS.length)], Math.floor(Math.random() * 60), 0, 0);
+   693→      const tableIdx = Math.floor(Math.random() * Math.max(1, tables.length));
+   694→      await seedOrder(tenantCtx, menu, counters, randomPicks(menu.items.length, 3), {
+   695→        status: "COMPLETED",
+   696→        paymentStatus: "PAID",
+   697→        createdAt,
+   698→        tableId: tables[tableIdx]?.id ?? null,
+   699→        tableNumber: tables[tableIdx]?.number ?? null,
+   700→        withInvoice: daysBack <= 7,
+   701→      });
+   702→    }
+   703→  }
+   704→}
+   705→
+   706→/** Idempotent Phase 4 upgrade for every tenant (fresh AND pre-Phase 4 databases). */
+   707→async function upgradeTenantsForPhase4(): Promise<void> {
+   708→  const tenants = await db.tenant.findMany({ select: { id: true, slug: true } });
+   709→  for (const tenant of tenants) {
+   710→    const flagship = tenant.slug === "brewhouse-coffee-lab";
+   711→    await seedSmartModule(tenant.id, flagship);
+   712→    if (flagship) {
+   713→      await seedExtendedHistory(tenant.id);
+   714→    }
+   715→  }
+   716→}
+   717→
+   718→/* ------------------------------ Phase 5: Waste Tracking seed ------------------------------ */
+   719→
+   720→/** Weighted reason pool mirroring a real café's discard mix. */
+   721→const WASTE_REASON_POOL: { reason: string; weight: number }[] = [
+   722→  { reason: "OVER_PREP", weight: 0.3 },
+   723→  { reason: "EXPIRED", weight: 0.14 },
+   724→  { reason: "SPILLED", weight: 0.18 },
+   725→  { reason: "QUALITY", weight: 0.12 },
+   726→  { reason: "PREP_ERROR", weight: 0.1 },
+   727→  { reason: "CUSTOMER_RETURN", weight: 0.06 },
+   728→  { reason: "OTHER", weight: 0.1 },
+   729→];
+   730→
+   731→function pickWasteReason(): string {
+   732→  let r = Math.random();
+   733→  for (const entry of WASTE_REASON_POOL) {
+   734→    r -= entry.weight;
+   735→    if (r <= 0) return entry.reason;
+   736→  }
+   737→  return "OTHER";
+   738→}
+   739→
+   740→/** Scale-integrated logs dominate when the item is weighable. */
+   741→function pickWasteSource(weighable: boolean): string {
+   742→  const r = Math.random();
+   743→  if (weighable) return r < 0.55 ? "SCALE" : r < 0.8 ? "POS" : "MANUAL";
+   744→  return r < 0.45 ? "POS" : r < 0.75 ? "MANUAL" : "SCALE";
+   745→}
+   746→
+   747→function pickWasteShift(): "MORNING" | "AFTERNOON" | "EVENING" {
+   748→  const r = Math.random();
+   749→  if (r < 0.45) return "MORNING";
+   750→  if (r < 0.75) return "AFTERNOON";
+   751→  return "EVENING";
+   752→}
+   753→
+   754→const SHIFT_HOURS: Record<string, [number, number]> = {
+   755→  MORNING: [8, 11],
+   756→  AFTERNOON: [12, 16],
+   757→  EVENING: [17, 21],
+   758→};
+   759→
+   760→/** A stamp `daysBack` days ago inside the given hour range. */
+   761→function wasteStamp(daysBack: number, hourRange: [number, number]): Date {
+   762→  const d = new Date();
+   763→  d.setDate(d.getDate() - daysBack);
+   764→  d.setHours(
+   765→    hourRange[0] + Math.floor(Math.random() * (hourRange[1] - hourRange[0] + 1)),
+   766→    Math.floor(Math.random() * 60),
+   767→    0,
+   768→    0
+   769→  );
+   770→  return d;
+   771→}
+   772→
+   773→/**
+   774→ * Seeds a realistic waste history for one tenant using the REAL analysis
+   775→ * engine: every log carries an accurate per-ingredient loss breakdown and
+   776→ * cost, exactly like a live scale/POS capture would produce.
+   777→ *
+   778→ * Historical import semantics: no StockMovement rows are written (the
+   779→ * movements feed stays clean); live logging through the API does deduct
+   780→ * stock and write WASTE movements.
+   781→ *
+   782→ * Over-prep waste is biased toward the top sellers at 16-30% of their sold
+   783→ * quantity — enough signal for the prep-adjustment engine to recommend
+   784→ * meaningful cuts, without looking absurd.
+   785→ */
+   786→async function seedWasteHistory(tenantId: string, flagship: boolean): Promise<void> {
+   787→  const [staff, index, recentOrders] = await Promise.all([
+   788→    db.user.findMany({ where: { tenantId, isActive: true }, select: { name: true } }),
+   789→    loadRecipeIndex(tenantId),
+   790→    db.order.findMany({
+   791→      where: { tenantId, createdAt: { gte: daysAgo(14) }, status: { not: "CANCELLED" } },
+   792→      select: { itemsJson: true },
+   793→    }),
+   794→  ]);
+   795→  const withRecipes = index.filter((i) => i.lines.length > 0);
+   796→  if (!withRecipes.length) return;
+   797→
+   798→  // Sold quantity per item over the last 14 days (drives realistic ratios).
+   799→  const sold = new Map<string, number>();
+   800→  for (const order of recentOrders) {
+   801→    try {
+   802→      const lines = JSON.parse(order.itemsJson) as {
+   803→        menuItemId?: string | null;
+   804→        name: string;
+   805→        qty: number;
+   806→      }[];
+   807→      for (const line of lines) {
+   808→        const item = withRecipes.find((i) =>
+   809→          line.menuItemId ? i.menuItemId === line.menuItemId : i.name === line.name
+   810→        );
+   811→        if (item) sold.set(item.menuItemId, (sold.get(item.menuItemId) ?? 0) + line.qty);
+   812→      }
+   813→    } catch {
+   814→      // skip corrupt snapshots
+   815→    }
+   816→  }
+   817→
+   818→  const actors = staff.length ? staff.map((s) => s.name) : ["Kitchen"];
+   819→  const actor = () => actors[Math.floor(Math.random() * actors.length)];
+   820→  const bySold = [...withRecipes].sort(
+   821→    (a, b) => (sold.get(b.menuItemId) ?? 0) - (sold.get(a.menuItemId) ?? 0)
+   822→  );
+   823→  const proneCount = flagship ? 5 : 3;
+   824→  const prone = bySold.slice(0, proneCount);
+   825→  const others = bySold.slice(proneCount, flagship ? 12 : 8);
+   826→  const HISTORY_DAYS = 21;
+   827→
+   828→  const insertItemLog = async (
+   829→    item: (typeof withRecipes)[number],
+   830→    servings: number,
+   831→    reason: string,
+   832→    createdAt: Date
+   833→  ): Promise<void> => {
+   834→    const weighable = !!item.servingWeightGrams;
+   835→    const source = pickWasteSource(weighable);
+   836→    const useScale = source === "SCALE" && weighable;
+   837→    const weight =
+   838→      useScale && item.servingWeightGrams
+   839→        ? round2(servings * item.servingWeightGrams * (0.92 + Math.random() * 0.16))
+   840→        : null;
+   841→    const analysis = analyzeMenuWaste(
+   842→      item,
+   843→      weight != null ? { weightGrams: weight } : { servings }
+   844→    );
+   845→    await db.wasteLog.create({
+   846→      data: {
+   847→        tenantId,
+   848→        kind: "MENU_ITEM",
+   849→        menuItemId: item.menuItemId,
+   850→        itemName: item.name,
+   851→        source,
+   852→        reason,
+   853→        shift: pickWasteShift(),
+   854→        weightGrams: weight,
+   855→        servings: analysis.servings,
+   856→        method: analysis.method,
+   857→        ingredientLossJson: JSON.stringify(analysis.lines),
+   858→        estimatedCost: analysis.estimatedCost,
+   859→        actorName: actor(),
+   860→        createdAt,
+   861→      },
+   862→    });
+   863→  };
+   864→
+   865→  // 1. Over-prep waste concentrated on the top sellers (prep-engine signal).
+   866→  //     Logs land INSIDE the 14-day prep-analysis window (not the 21-day
+   867→  //     history span) at 28-45% of sold quantity — the classic over-prepping
+   868→  //     pattern the engine is built to catch.
+   869→  for (const item of prone) {
+   870→    const soldQty = sold.get(item.menuItemId) ?? (flagship ? 24 : 10);
+   871→    const overPrepTotal = Math.max(3, Math.round(soldQty * (0.28 + Math.random() * 0.17)));
+   872→    let remaining = overPrepTotal;
+   873→    const logCount = Math.max(2, Math.min(8, Math.round(overPrepTotal / 2)));
+   874→    for (let i = 0; i < logCount && remaining > 0; i++) {
+   875→      const servings = Math.min(remaining, 1 + Math.floor(Math.random() * 3));
+   876→      remaining -= servings;
+   877→      const reason =
+   878→        Math.random() < 0.75 ? (Math.random() < 0.7 ? "OVER_PREP" : "EXPIRED") : pickWasteReason();
+   879→      await insertItemLog(
+   880→        item,
+   881→        servings,
+   882→        reason,
+   883→        wasteStamp(Math.floor(Math.random() * 14), SHIFT_HOURS.MORNING)
+   884→      );
+   885→    }
+   886→  }
+   887→
+   888→  // 2. Background mix on the rest of the menu.
+   889→  for (const item of others) {
+   890→    const logs = Math.random() < 0.75 ? 1 + Math.floor(Math.random() * 2) : 0;
+   891→    for (let i = 0; i < logs; i++) {
+   892→      const shift = pickWasteShift();
+   893→      await insertItemLog(
+   894→        item,
+   895→        1 + Math.floor(Math.random() * 2),
+   896→        pickWasteReason(),
+   897→        wasteStamp(Math.floor(Math.random() * HISTORY_DAYS), SHIFT_HOURS[shift])
+   898→      );
+   899→    }
+   900→  }
+   901→
+   902→  // 3. Daily background noise so the analytics trend has no empty days.
+   903→  const noiseDays = flagship ? 14 : 8;
+   904→  for (let daysBack = 0; daysBack < noiseDays; daysBack++) {
+   905→    if (Math.random() < 0.4) continue;
+   906→    const item = withRecipes[Math.floor(Math.random() * withRecipes.length)];
+   907→    const shift = pickWasteShift();
+   908→    await insertItemLog(
+   909→      item,
+   910→      1 + Math.floor(Math.random() * 2),
+   911→      pickWasteReason(),
+   912→      wasteStamp(daysBack, SHIFT_HOURS[shift])
+   913→    );
+   914→  }
+   915→
+   916→  // 4. Raw ingredient waste (expired milk, over-ripe fruit...).
+   917→  const ingredients = await db.ingredient.findMany({
+   918→    where: { tenantId },
+   919→    orderBy: { stockQty: "desc" },
+   920→    take: 4,
+   921→  });
+   922→  const ingredientLogs = Math.min(ingredients.length, 2 + Math.floor(Math.random() * 3));
+   923→  for (let i = 0; i < ingredientLogs; i++) {
+   924→    const ingredient = ingredients[i];
+   925→    const qty =
+   926→      ingredient.unit === "unit"
+   927→        ? 1 + Math.floor(Math.random() * 4)
+   928→        : round2(200 + Math.random() * 1200);
+   929→    const analysis = analyzeIngredientWaste(ingredient, qty);
+   930→    await db.wasteLog.create({
+   931→      data: {
+   932→        tenantId,
+   933→        kind: "INGREDIENT",
+   934→        itemName: ingredient.name,
+   935→        ingredientId: ingredient.id,
+   936→        ingredientName: ingredient.name,
+   937→        source: "MANUAL",
+   938→        reason: Math.random() < 0.7 ? "EXPIRED" : "QUALITY",
+   939→        shift: pickWasteShift(),
+   940→        weightGrams: ingredient.unit === "g" || ingredient.unit === "ml" ? round2(qty) : null,
+   941→        servings: round2(qty),
+   942→        method: ingredient.unit === "g" || ingredient.unit === "ml" ? "WEIGHT" : "SERVINGS",
+   943→        ingredientLossJson: JSON.stringify(analysis.lines),
+   944→        estimatedCost: analysis.estimatedCost,
+   945→        actorName: actor(),
+   946→        createdAt: wasteStamp(Math.floor(Math.random() * 10), SHIFT_HOURS.MORNING),
+   947→      },
+   948→    });
+   949→  }
+   950→
+   951→  // 5. A couple of very recent logs so the "today" KPI is alive on first load.
+   952→  const todayItems = [prone[0], others[0] ?? prone[0]].filter(Boolean);
+   953→  for (const item of todayItems) {
+   954→    await insertItemLog(item, 1 + Math.floor(Math.random() * 2), pickWasteReason(), minutesAgo(20 + Math.floor(Math.random() * 90)));
+   955→  }
+   956→}
+   957→
+   958→/** Idempotent Phase 5 upgrade: seeds waste history for every tenant that has
+   959→ * recipes but no waste logs yet (fresh AND pre-Phase 5 databases). */
+   960→async function upgradeTenantsForPhase5(): Promise<void> {
+   961→  const tenants = await db.tenant.findMany({ select: { id: true, slug: true } });
+   962→  for (const tenant of tenants) {
+   963→    const [wasteCount, recipeCount] = await Promise.all([
+   964→      db.wasteLog.count({ where: { tenantId: tenant.id } }),
+   965→      db.recipeItem.count({ where: { menuItem: { tenantId: tenant.id } } }),
+   966→    ]);
+   967→    if (wasteCount > 0 || recipeCount === 0) continue;
+   968→    await seedWasteHistory(tenant.id, tenant.slug === "brewhouse-coffee-lab");
+   969→  }
+   970→}
+   971→
+   972→/** Menu + tables + starter orders + starter inventory for a freshly registered café. */
+   973→export async function seedTenantStarterData(tenantId: string): Promise<void> {
+   974→  const tenant = await db.tenant.findUnique({
+   975→    where: { id: tenantId },
+   976→    include: { users: { where: { role: "OWNER" }, take: 1 } },
+   977→  });
+   978→  if (!tenant) return;
+   979→  const menu = await seedMenu(tenantId, STARTER_MENU);
+   980→  await seedTables(tenantId, 4);
+   981→  const counters = { order: 1001, invoice: 1 };
+   982→  for (let i = 0; i < 12; i++) {
+   983→    const createdAt = daysAgo(Math.floor(Math.random() * 7));
+   984→    await seedOrder(
+   985→      { id: tenant.id, name: tenant.name, currency: tenant.currency, taxRate: tenant.taxRate, address: tenant.address, phone: tenant.phone },
+   986→      menu,
+   987→      counters,
+   988→      randomPicks(menu.items.length, 3),
+   989→      { status: "COMPLETED", paymentStatus: "PAID", createdAt, withInvoice: i < 5 }
+   990→    );
+   991→  }
+   992→  await seedInventory(tenantId, tenant.users[0]?.name ?? "Owner", STARTER_INGREDIENTS, STARTER_RECIPES);
+   993→  // Phase 4 — Smart Module starters: weather sensitivity, weather coverage,
+   994→  // and one starter dynamic pricing rule.
+   995→  await seedSmartModule(tenantId, false);
+   996→}
+   997→
+   998→/* ------------------------------ demo tenants ------------------------------ */
+   999→
+  1000→async function seedDemoTenants(): Promise<void> {
+  1001→  const demoPasswordHash = await hashPassword(DEMO_OWNER_PASSWORD);
+  1002→
+  1003→  /* ---- 1. Flagship demo café: full Phase 2 showcase ---- */
+  1004→  const brewhouse = await db.tenant.create({
+  1005→    data: {
+  1006→      name: "Brewhouse Coffee Lab",
+  1007→      slug: "brewhouse-coffee-lab",
+  1008→      status: "ACTIVE",
+  1009→      plan: "PRO",
+  1010→      currency: "MAD",
+  1011→      taxRate: 10,
+  1012→      address: "12 Boulevard Al Massira, Casablanca",
+  1013→      phone: "+212 5 22 48 90 12",
+  1014→      createdAt: daysAgo(26),
+  1015→    },
+  1016→  });
+  1017→
+  1018→  await db.user.create({
+  1019→    data: { name: "Maya Okafor", email: "maya@brewhouse.demo", role: "OWNER", tenantId: brewhouse.id, passwordHash: demoPasswordHash, createdAt: daysAgo(26) },
+  1020→  });
+  1021→  await db.user.create({
+  1022→    data: { name: "Chinedu O.", email: "manager@brewhouse-coffee-lab.demo", role: "MANAGER", tenantId: brewhouse.id, passwordHash: demoPasswordHash, createdAt: daysAgo(24) },
+  1023→  });
+  1024→  await db.user.create({
+  1025→    data: { name: "Karim (Kitchen)", email: "kitchen@brewhouse-coffee-lab.demo", role: "STAFF", tenantId: brewhouse.id, passwordHash: demoPasswordHash, createdAt: daysAgo(23) },
+  1026→  });
+  1027→  await db.user.create({
+  1028→    data: { name: "Blessing A.", email: "barista@brewhouse-coffee-lab.demo", role: "STAFF", tenantId: brewhouse.id, passwordHash: demoPasswordHash, createdAt: daysAgo(22) },
+  1029→  });
+  1030→
+  1031→  const menu = await seedMenu(brewhouse.id, BREWHOUSE_MENU);
+  1032→  // Fixed, human-readable QR tokens so the landing page can deep-link to a live demo table.
+  1033→  const tableIds = await seedTables(brewhouse.id, 8, ["brewhouse-t1", "brewhouse-t2", "brewhouse-t3", "brewhouse-t4", "brewhouse-t5", "brewhouse-t6", "brewhouse-t7", "brewhouse-t8"]);
+  1034→
+  1035→  const counters = { order: 1001, invoice: 1 };
+  1036→  const tenantCtx = { id: brewhouse.id, name: brewhouse.name, currency: brewhouse.currency, taxRate: brewhouse.taxRate, address: brewhouse.address, phone: brewhouse.phone };
+  1037→
+  1038→  // Historical completed + paid orders across the last 7 days (invoices for the recent ones).
+  1039→  for (let i = 0; i < 24; i++) {
+  1040→    const daysBack = Math.floor(Math.random() * 7);
+  1041→    const createdAt = daysAgo(daysBack, Math.floor(Math.random() * 10));
+  1042→    const tableIdx = Math.floor(Math.random() * 8);
+  1043→    await seedOrder(tenantCtx, menu, counters, randomPicks(menu.items.length, 3), {
+  1044→      status: "COMPLETED",
+  1045→      paymentStatus: "PAID",
+  1046→      createdAt,
+  1047→      tableId: tableIds[tableIdx],
+  1048→      tableNumber: tableIdx + 1,
+  1049→      withInvoice: i < 12,
+  1050→    });
+  1051→  }
+  1052→
+  1053→  // Live orders on the KDS right now (with unpaid invoices).
+  1054→  await seedOrder(tenantCtx, menu, counters, [{ index: 1, qty: 2 }, { index: 9, qty: 1 }], {
+  1055→    status: "PENDING",
+  1056→    paymentStatus: "UNPAID",
+  1057→    createdAt: minutesAgo(4),
+  1058→    tableId: tableIds[2],
+  1059→    tableNumber: 3,
+  1060→  });
+  1061→  await seedOrder(tenantCtx, menu, counters, [{ index: 11, qty: 1 }, { index: 6, qty: 1 }, { index: 7, qty: 2 }], {
+  1062→    status: "PREPARING",
+  1063→    paymentStatus: "UNPAID",
+  1064→    createdAt: minutesAgo(9),
+  1065→    tableId: tableIds[4],
+  1066→    tableNumber: 5,
+  1067→  });
+  1068→  await seedOrder(tenantCtx, menu, counters, [{ index: 0, qty: 1 }, { index: 14, qty: 1 }], {
+  1069→    status: "READY",
+  1070→    paymentStatus: "UNPAID",
+  1071→    createdAt: minutesAgo(17),
+  1072→    tableId: tableIds[6],
+  1073→    tableNumber: 7,
+  1074→  });
+  1075→
+  1076→  /* ---- 2. Secondary demo café (trial) ---- */
+  1077→  const rusty = await db.tenant.create({
+  1078→    data: {
+  1079→      name: "The Rusty Kettle",
+  1080→      slug: "the-rusty-kettle",
+  1081→      status: "TRIAL",
+  1082→      plan: "FREE",
+  1083→      currency: "USD",
+  1084→      taxRate: 8,
+  1085→      address: "4 Ember Lane, Lagos",
+  1086→      phone: "+234 1 280 4455",
+  1087→      createdAt: daysAgo(12),
+  1088→    },
+  1089→  });
+  1090→  await db.user.create({
+  1091→    data: { name: "Tobi Ade", email: "tobi@rustykettle.demo", role: "OWNER", tenantId: rusty.id, passwordHash: demoPasswordHash, createdAt: daysAgo(12) },
+  1092→  });
+  1093→  await db.user.create({
+  1094→    data: { name: "Amara (Kitchen)", email: "kitchen@the-rusty-kettle.demo", role: "STAFF", tenantId: rusty.id, passwordHash: demoPasswordHash, createdAt: daysAgo(11) },
+  1095→  });
+  1096→  const rustyMenu = await seedMenu(rusty.id, STARTER_MENU);
+  1097→  const rustyTables = await seedTables(rusty.id, 4);
+  1098→  const rustyCounters = { order: 1001, invoice: 1 };
+  1099→  const rustyCtx = { id: rusty.id, name: rusty.name, currency: rusty.currency, taxRate: rusty.taxRate, address: rusty.address, phone: rusty.phone };
+  1100→  for (let i = 0; i < 12; i++) {
+  1101→    await seedOrder(rustyCtx, rustyMenu, rustyCounters, randomPicks(rustyMenu.items.length, 3), {
+  1102→      status: "COMPLETED",
+  1103→      paymentStatus: "PAID",
+  1104→      createdAt: daysAgo(Math.floor(Math.random() * 7)),
+  1105→      tableId: rustyTables[Math.floor(Math.random() * 4)],
+  1106→      tableNumber: 1 + Math.floor(Math.random() * 4),
+  1107→      withInvoice: i < 4,
+  1108→    });
+  1109→  }
+  1110→  await seedOrder(rustyCtx, rustyMenu, rustyCounters, [{ index: 2, qty: 1 }, { index: 6, qty: 2 }], {
+  1111→    status: "PREPARING",
+  1112→    paymentStatus: "UNPAID",
+  1113→    createdAt: minutesAgo(6),
+  1114→    tableId: rustyTables[1],
+  1115→    tableNumber: 2,
+  1116→  });
+  1117→
+  1118→  /* ---- 3. Suspended demo café ---- */
+  1119→  const aroma = await db.tenant.create({
+  1120→    data: {
+  1121→      name: "Aroma & Co.",
+  1122→      slug: "aroma-and-co",
+  1123→      status: "SUSPENDED",
+  1124→      plan: "ENTERPRISE",
+  1125→      currency: "EUR",
+  1126→      taxRate: 5.5,
+  1127→      createdAt: daysAgo(5),
+  1128→    },
+  1129→  });
+  1130→  await db.user.create({
+  1131→    data: { name: "Kemi Balogun", email: "kemi@aroma.demo", role: "OWNER", tenantId: aroma.id, passwordHash: demoPasswordHash, createdAt: daysAgo(5) },
+  1132→  });
+  1133→  const aromaMenu = await seedMenu(aroma.id, STARTER_MENU);
+  1134→  const aromaTables = await seedTables(aroma.id, 2);
+  1135→  const aromaCounters = { order: 1001, invoice: 1 };
+  1136→  for (let i = 0; i < 6; i++) {
+  1137→    await seedOrder(
+  1138→      { id: aroma.id, name: aroma.name, currency: aroma.currency, taxRate: aroma.taxRate, address: aroma.address, phone: aroma.phone },
+  1139→      aromaMenu,
+  1140→      aromaCounters,
+  1141→      randomPicks(aromaMenu.items.length, 2),
+  1142→      { status: "COMPLETED", paymentStatus: "PAID", createdAt: daysAgo(Math.floor(Math.random() * 5)), tableId: aromaTables[i % 2], tableNumber: (i % 2) + 1, withInvoice: i < 2 }
+  1143→    );
+  1144→  }
+  1145→}
+  1146→

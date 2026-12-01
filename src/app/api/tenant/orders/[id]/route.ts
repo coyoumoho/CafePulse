@@ -94,7 +94,7 @@ export const PATCH = withAuth<{ id: string }>(
       // Phase 6 — role-based notification fan-out on the two statuses that
       // need a floor reaction: READY (waiters serve the table immediately) and
       // CANCELLED. The actor never gets notified about their own action.
-      const tableLabel =
+      const tableLabel: Record<string, string | number> =
         dto.tableNumber !== null ? { table: dto.tableNumber } : {};
       if (dto.status === "READY") {
         await notifyRoles(ctx.tenantId, ["STAFF", "MANAGER"], {

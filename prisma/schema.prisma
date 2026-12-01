@@ -24,6 +24,7 @@ model Tenant {
   autoPrintOnSettle Boolean  @default(true) // auto-print invoice when an order is settled
   idleTableAlertMin Int      @default(45) // minutes before an open table sitting fires an idle alert (0 = off)
   wasteAlertCost    Float    @default(5) // financial threshold that marks a waste event "high" (tenant currency)
+  wasteHistorySeeded Boolean @default(false) // demo waste history seeded once — never re-seeded after a workspace reset
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 

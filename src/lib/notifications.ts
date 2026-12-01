@@ -162,7 +162,10 @@ export async function notifyUser(
   input: NotifyInput
 ): Promise<NotificationDTO | null> {
   try {
-    const recipient = await db.user.findUnique({ where: { id: userId }, select: { id: true, role: true } });
+    const recipient = await db.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true, isActive: true },
+    });
     if (!recipient || !recipient.isActive) return null;
     const row = await db.notification.create({
       data: {
