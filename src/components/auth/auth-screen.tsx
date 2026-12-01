@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Eye, EyeOff, Loader2, ShieldCheck, Sparkles } from "lucide-react";
+import { Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,7 +14,6 @@ import { LanguageSwitcher } from "@/components/shared/language-switcher";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { useAuthStore } from "@/store/auth";
 import { useI18n } from "@/lib/i18n";
-import { DEMO_EMAIL, DEMO_PASSWORD, KITCHEN_DEMO_EMAIL, KITCHEN_DEMO_PASSWORD } from "@/lib/demo";
 
 export function AuthScreen({ mode, onBack, onSwitchMode }: { mode: "login" | "register"; onBack: () => void; onSwitchMode: (mode: "login" | "register") => void }) {
   const { login, register } = useAuthStore();
@@ -48,11 +47,6 @@ export function AuthScreen({ mode, onBack, onSwitchMode }: { mode: "login" | "re
   }
 
   const isLogin = mode === "login";
-
-  const demoAccounts = [
-    { label: t("auth.demo.owner"), email: DEMO_EMAIL, password: DEMO_PASSWORD },
-    { label: t("auth.demo.kitchen"), email: KITCHEN_DEMO_EMAIL, password: KITCHEN_DEMO_PASSWORD },
-  ];
 
   return (
     <div className="relative flex min-h-screen flex-col bg-muted/40">
@@ -162,40 +156,6 @@ export function AuthScreen({ mode, onBack, onSwitchMode }: { mode: "login" | "re
                   )}
                 </Button>
               </form>
-
-              {isLogin ? (
-                <div className="space-y-2 rounded-lg border border-dashed bg-muted/50 p-3 text-sm">
-                  <p className="flex items-center gap-1.5 font-medium text-muted-foreground">
-                    <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /> {t("auth.demo.title")}
-                  </p>
-                  <ul className="space-y-1.5">
-                    {demoAccounts.map((account) => (
-                      <li
-                        key={account.email}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold">{account.label}</p>
-                          <p className="truncate text-xs text-muted-foreground" dir="ltr">
-                            {account.email} / {account.password}
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setEmail(account.email);
-                            setPassword(account.password);
-                          }}
-                        >
-                          {t("auth.demo.use")}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
 
               <Separator />
 
