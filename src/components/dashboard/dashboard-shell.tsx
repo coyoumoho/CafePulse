@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Coffee,
   FileBarChart,
+  Gift,
   LayoutDashboard,
   LineChart,
   LogOut,
@@ -35,6 +36,7 @@ import { ReportsView } from "@/components/dashboard/reports-view";
 import { MarginsView } from "@/components/dashboard/margins-view";
 import { SmartView } from "@/components/dashboard/smart-view";
 import { WasteView } from "@/components/dashboard/waste-view";
+import { LoyaltyView } from "@/components/dashboard/loyalty-view";
 import { InventoryView } from "@/components/dashboard/inventory-view";
 import { MenuManager } from "@/components/dashboard/menu-manager";
 import { OrdersBoard } from "@/components/dashboard/orders-board";
@@ -110,6 +112,11 @@ function SidebarContent({ route, navigate, onNavigate }: { route: string; naviga
     // specials); visible to every workspace role via waste:read.
     ...(can(user?.role, "waste:read")
       ? [{ icon: Recycle, label: t("nav.waste"), target: "dashboard/waste" }]
+      : []),
+    // Phase 8 — Digital Loyalty & Rewards program (members, rewards catalog,
+    // redemption ledger); management-level via loyalty:read.
+    ...(can(user?.role, "loyalty:read")
+      ? [{ icon: Gift, label: t("nav.loyalty"), target: "dashboard/loyalty" }]
       : []),
     { icon: UtensilsCrossed, label: t("nav.menu"), target: "dashboard/menu" },
     { icon: ClipboardList, label: t("nav.orders"), target: "dashboard/orders" },
@@ -266,6 +273,8 @@ export function DashboardShell({ route, navigate }: { route: string; navigate: (
               <SmartView />
             ) : route === "dashboard/waste" ? (
               <WasteView />
+            ) : route === "dashboard/loyalty" ? (
+              <LoyaltyView />
             ) : route === "dashboard/inventory" ? (
               <InventoryView />
             ) : route === "dashboard/menu" ? (

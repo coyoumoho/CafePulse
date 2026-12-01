@@ -1,4 +1,4 @@
-// CafePulse — multi-tenant cafe management SaaS (Phase 5: Waste Tracking)
+// CafePulse — multi-tenant cafe management SaaS (Phase 9: Admin Account Security)
 // SQLite datasource: enum-like values are stored as strings and validated at the app layer.
 
 generator client {
@@ -25,8 +25,12 @@ model Tenant {
   idleTableAlertMin Int      @default(45) // minutes before an open table sitting fires an idle alert (0 = off)
   wasteAlertCost    Float    @default(5) // financial threshold that marks a waste event "high" (tenant currency)
   wasteHistorySeeded Boolean @default(false) // demo waste history seeded once — never re-seeded after a workspace reset
+  // Phase 8 — Digital Loyalty & Rewards program settings
+  loyaltyPointsPerUnit  Float   @default(1) // points accrued per 1 currency unit of a settled bill
+  loyaltyMarginFloorPct Float   @default(20) // reward-discount guardrail: post-discount order margin % floor
+  loyaltySeeded         Boolean @default(false) // starter rewards catalog seeded once per tenant
   createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  updatedAt          DateTime @updatedAt
 
   users       User[]
   categories  Category[]
@@ -53,6 +57,10 @@ model Tenant {
   // Phase 6 — Realtime notification & alert engine (role-based, persistent)
   notifications    Notification[]
 
+  // Phase 8 — Digital Loyalty & Rewards program
+  rewards             Reward[]
+  loyaltyTransactions LoyaltyTransaction[]
+
   @@index([status])
 }
 
@@ -61,15 +69,27 @@ model User {
   email         String         @unique
   passwordHash  String
   name          String
-  role          String         @default("STAFF") // SUPER_ADMIN | OWNER | MANAGER | STAFF
+  role          String         @default("STAFF") // SUPER_ADMIN | OWNER | MANAGER | STAFF | CUSTOMER
   tenantId      String?
   tenant        Tenant?        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   isActive      Boolean        @default(true)
   soundMuted    Boolean        @default(false) // notification alert sound muted (per user)
+  // Phase 8 — loyalty member state (role CUSTOMER). The balance is maintained
+  // ATOMICALLY with every accrual/redemption, and reconciles with the
+  // LoyaltyTransaction ledger: balance == SUM(ledger points).
+  loyaltyPoints         Int    @default(0) // spendable points right now
+  loyaltyLifetimePoints Int    @default(0) // lifetime earned — drives tier status
+  visitCount            Int    @default(0) // settled visits (sittings) — retention signal
+  // Phase 9 — Admin Account Security: the instant every session was globally
+  // revoked (password change / forced sign-out). Any access token minted
+  // BEFORE this epoch is dead on its very next request — true IMMEDIATE
+  // session revocation across all other devices, not just at refresh time.
+  sessionsRevokedAt     DateTime?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   refreshTokens RefreshToken[]
   notifications Notification[]
+  loyaltyTransactions LoyaltyTransaction[]
 }
 
 model RefreshToken {
@@ -79,6 +99,12 @@ model RefreshToken {
   tokenHash String    @unique
   expiresAt DateTime
   revokedAt DateTime?
+  // Phase 9 — why this token was revoked. The 30s multi-tab grace window in
+  // rotateRefreshToken applies ONLY to "ROTATED" (benign concurrent-tab
+  // refresh races). "REVOKED_ALL" marks a global security revocation (password
+  // change, forced sign-out) — those tokens are rejected instantly, no grace,
+  // so a password change cannot be silently waited out by another device.
+  revokedReason String? // ROTATED | REVOKED_ALL (null = legacy row)
   createdAt DateTime  @default(now())
 
   @@index([userId])
@@ -127,6 +153,7 @@ model MenuItem {
   priceAdjustmentLogs  PriceAdjustmentLog[]
   demandForecasts      DemandForecast[]
   cartLines            CartLine[]
+  rewards              Reward[] // Phase 8 — FREE_ITEM rewards targeting this item
 
   @@index([tenantId])
 }
@@ -165,6 +192,9 @@ model TableSession {
   openedAt      DateTime  @default(now())
   closedAt      DateTime?
   paymentMethod String? // CASH | CARD | MOBILE (captured when the bill was settled)
+  // Phase 8 — the loyalty member checked in at this table: the settled bill's
+  // points accrue to THIS member, atomically, inside the settlement transaction.
+  loyaltyUserId String? // role CUSTOMER user id (null = anonymous sitting)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -213,6 +243,14 @@ model Order {
   createdBySource String? // CUSTOMER | STAFF (null = legacy pre-Phase-7 rows)
   createdById     String? // staff user id when STAFF
   createdByName   String? // staff display-name snapshot when STAFF
+  // Phase 8 — loyalty reward redemption captured on this order at checkout.
+  // loyaltyDiscount is pre-tax (reduces the taxable subtotal); the ledger row
+  // (LoyaltyTransaction) + the audit trail keep the full redemption context.
+  loyaltyUserId     String? // the redeeming loyalty member (role CUSTOMER)
+  loyaltyRewardId   String? // the reward that was redeemed
+  loyaltyRewardName String? // reward display-name snapshot
+  loyaltyDiscount   Float    @default(0) // pre-tax amount discounted off this order
+  loyaltyPointsSpent Int     @default(0) // points burned for the redemption
   total         Float
   itemsJson     String // JSON snapshot: [{ menuItemId?, name, nameAr, nameFr, qty, price, notes }]
   createdAt     DateTime    @default(now())
@@ -466,6 +504,65 @@ model Notification {
 
   @@index([tenantId, userId, createdAt])
   @@index([tenantId, type, entityId, createdAt])
+}
+
+// ── Phase 8: Digital Loyalty & Rewards program ──────────────────────────────
+
+/**
+ * One redeemable reward in the tenant's rewards catalog. Discounts are
+ * validated against the member's point balance at checkout and clamped by the
+ * tenant's margin floor (loyaltyMarginFloorPct) so a redemption can never
+ * sell an order below the profitability guardrail.
+ */
+model Reward {
+  id            String    @id @default(cuid())
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name          String // English (fallback)
+  nameAr        String?
+  nameFr        String?
+  description   String?
+  descriptionAr String?
+  descriptionFr String?
+  type          String // PERCENT_DISCOUNT | AMOUNT_OFF | FREE_ITEM
+  value         Float     @default(0) // % (1–90) for PERCENT_DISCOUNT | amount (> 0) for AMOUNT_OFF | 0 for FREE_ITEM
+  maxDiscountAmount Float? // PERCENT_DISCOUNT cap (tenant currency); null = uncapped
+  menuItemId    String? // FREE_ITEM: the menu item granted for free
+  menuItem      MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  pointsCost    Int // points burned per redemption (>= 1)
+  minSubtotal   Float     @default(0) // pre-discount order subtotal required to redeem
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([tenantId, isActive])
+}
+
+/**
+ * The immutable loyalty ledger — one row per accrual (bill settled), redemption
+ * (reward applied at checkout) or manual staff adjustment. `points` is SIGNED
+ * (+ accrual / − redemption / ± adjustment) so SUM(points) per member always
+ * reconciles with their loyaltyPoints balance for financial audits.
+ */
+model LoyaltyTransaction {
+  id             String   @id @default(cuid())
+  tenantId       String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind           String // ACCRUAL | REDEMPTION | ADJUSTMENT
+  points         Int // signed: + earned, − spent, ± adjusted
+  orderNumber    Int? // the order/bill the entry belongs to
+  rewardId       String? // redemption: the reward row
+  rewardName     String? // redemption: reward display-name snapshot
+  discountAmount Float    @default(0) // redemption: pre-tax discount granted
+  clamped        Boolean  @default(false) // redemption: margin guardrail reduced the discount
+  note           String?
+  createdAt      DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([userId, createdAt])
+  @@index([tenantId, kind])
 }
 
 model WasteLog {

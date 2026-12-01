@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { broadcast } from "@/lib/realtime";
+import { logAudit } from "@/lib/audit";
 import { toOrderDTO } from "@/lib/dto";
 import { settleTableBill } from "@/lib/table-session";
 import { PAYMENT_METHODS } from "@/lib/types";
@@ -40,6 +41,26 @@ export const POST = withAuth<{ id: string }>(
         return jsonError("Table not found.", 404);
       }
 
+      // Phase 8 — settlement accrual audit entry (financial reconciliation).
+      if (outcome.loyaltyAccrual) {
+        await logAudit({
+          actorEmail: ctx.user.email,
+          actorName: ctx.user.name,
+          action: "LOYALTY_ACCRUED",
+          targetType: "loyalty",
+          targetName: `${outcome.loyaltyAccrual.memberName} · ${ctx.tenant.name}`,
+          details: JSON.stringify({
+            tenantId: ctx.tenantId,
+            memberId: outcome.loyaltyAccrual.memberId,
+            points: outcome.loyaltyAccrual.points,
+            tier: outcome.loyaltyAccrual.tier,
+            tableNumber: outcome.bill.table.number,
+            settledOrders: outcome.settledOrders,
+            billTotal: outcome.bill.totals.total,
+          }),
+        });
+      }
+
       // Realtime: every kitchen display + orders view drops the settled
       // tickets, and the tables view sees the sitting close.
       const settledIds = outcome.bill.orders.map((o) => o.id);
@@ -65,6 +86,8 @@ export const POST = withAuth<{ id: string }>(
         settledOrders: outcome.settledOrders,
         paymentMethod,
         closedAt: outcome.closedAt.toISOString(),
+        // Phase 8 — points accrued to the checked-in loyalty member.
+        loyaltyAccrual: outcome.loyaltyAccrual,
         // The settled bill is the PRINT payload — the shared cart is cleared
         // by the settlement, so it is stripped (never printed as "pending").
         bill: { ...outcome.bill, cart: [], paymentMethod },

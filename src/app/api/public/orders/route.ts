@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { Invoice, Order } from "@prisma/client";
+import type { Invoice, Order, Reward } from "@prisma/client";
 import { db } from "@/lib/db";
 import { broadcast } from "@/lib/realtime";
 import { checkIngredientStockAlerts, notifyRoles } from "@/lib/notifications";
@@ -8,6 +8,7 @@ import { logAudit } from "@/lib/audit";
 import { round2, toInvoiceDTO, toOrderDTO } from "@/lib/dto";
 import { resolvePublicTable } from "@/lib/public-menu";
 import { getOrCreateOpenSession, findOpenSession, loadCartLines } from "@/lib/table-session";
+import { authenticateMember, buildRedemptionGuardrail, computeRewardDiscount } from "@/lib/loyalty";
 import type { OrderItemSnapshot, ReceiptContent } from "@/lib/types";
 // POST /api/public/orders — a customer places an order from the QR menu.
 // Public: NO auth. Strict validation; prices ALWAYS come from the database.
@@ -73,6 +74,10 @@ export async function POST(req: Request): Promise<Response> {
       checkout?: boolean;
       items?: { menuItemId?: string; quantity?: number; notes?: string }[] | null;
       customerName?: string;
+      /** Phase 8 — loyalty member token (QR-menu loyalty sign-in). */
+      loyaltyToken?: string;
+      /** Phase 8 — reward to redeem against this order. */
+      rewardId?: string;
     } | null;
 
     const checkout = body?.checkout === true;
@@ -212,6 +217,65 @@ export async function POST(req: Request): Promise<Response> {
     // pays the adjusted price; every adjustment is logged for audit.
     const effectivePrices = await computeEffectivePrices(table.tenantId);
 
+    /* ------------------------------ loyalty redemption (Phase 8) ------------------------------ */
+
+    // Optional reward redemption during checkout: the member's balance is
+    // validated BEFORE any discount is applied, and the discount is clamped
+    // by the tenant's margin floor — the same guardrail semantics as the
+    // Phase 4 dynamic pricing engine.
+    let loyalty: {
+      memberId: string;
+      memberName: string;
+      memberEmail: string;
+      reward: Reward;
+      discount: number;
+      clamped: boolean;
+      pointsBefore: number;
+    } | null = null;
+
+    if (body?.loyaltyToken && body?.rewardId) {
+      // Checkout carries the member token in the body (the QR menu keeps it
+      // in localStorage); re-attach it as a header for the shared authenticator.
+      const headerAuth = new Request(req.url, {
+        headers: { authorization: `Bearer ${String(body.loyaltyToken)}` },
+      });
+      const memberAuth = await authenticateMember(headerAuth, table.tenantId);
+      if (!memberAuth.ok) {
+        return NextResponse.json({ error: memberAuth.error }, { status: memberAuth.status });
+      }
+
+      const reward = await db.reward.findUnique({
+        where: { id: String(body.rewardId) },
+        include: { menuItem: true },
+      });
+      if (!reward || reward.tenantId !== table.tenantId) {
+        return NextResponse.json({ error: "This reward is not available." }, { status: 400 });
+      }
+
+      // Balance validation happens BEFORE any discount is applied.
+      if (memberAuth.user.loyaltyPoints < reward.pointsCost) {
+        return NextResponse.json(
+          {
+            error: "Not enough points for this reward.",
+            code: "INSUFFICIENT_POINTS",
+            balance: memberAuth.user.loyaltyPoints,
+            pointsCost: reward.pointsCost,
+          },
+          { status: 400 }
+        );
+      }
+
+      loyalty = {
+        memberId: memberAuth.user.id,
+        memberName: memberAuth.user.name,
+        memberEmail: memberAuth.user.email,
+        reward,
+        discount: 0,
+        clamped: false,
+        pointsBefore: memberAuth.user.loyaltyPoints,
+      };
+    }
+
     /* ------------------------------ snapshot + totals ------------------------------ */
 
     const snapshot: OrderItemSnapshot[] = lines.map((line) => {
@@ -238,7 +302,36 @@ export async function POST(req: Request): Promise<Response> {
       };
     });
 
-    const subtotal = round2(snapshot.reduce((sum, i) => sum + i.qty * i.price, 0));
+    const subtotalBeforeDiscount = round2(snapshot.reduce((sum, i) => sum + i.qty * i.price, 0));
+
+    // Phase 8 — apply the validated reward redemption (margin guardrail may
+    // clamp the discount; a clamped redemption is still logged with the
+    // clamped flag for financial reconciliation).
+    if (loyalty) {
+      const tenant = await db.tenant.findUnique({
+        where: { id: table.tenantId },
+        select: { loyaltyMarginFloorPct: true },
+      });
+      const guardrail = await buildRedemptionGuardrail(
+        table.tenantId,
+        tenant?.loyaltyMarginFloorPct ?? 20
+      );
+      const redemption = computeRewardDiscount(
+        loyalty.reward,
+        snapshot.map((s) => ({ menuItemId: s.menuItemId ?? null, qty: s.qty, price: s.price })),
+        guardrail
+      );
+      if (!redemption.ok) {
+        return NextResponse.json(
+          { error: redemption.error, code: redemption.code },
+          { status: 400 }
+        );
+      }
+      loyalty.discount = redemption.discount;
+      loyalty.clamped = redemption.clamped;
+    }
+
+    const subtotal = round2(Math.max(0, subtotalBeforeDiscount - (loyalty?.discount ?? 0)));
     const taxRate = table.tenant.taxRate;
     const taxAmount = round2((subtotal * taxRate) / 100);
     const total = round2(subtotal + taxAmount);
@@ -276,7 +369,17 @@ export async function POST(req: Request): Promise<Response> {
       }
     }
 
-    let created: { order: Order; invoice: Invoice } | null = null;
+    /** Phase 8 — the conditional points burn lost the race (a concurrent
+     * redemption spent the balance first). Throwing ROLLS BACK the whole
+     * transaction, restoring the cart lines — returning null would commit. */
+    class PointsSpentError extends Error {
+      constructor() {
+        super("POINTS_SPENT");
+      }
+    }
+
+    let created: { order: Order; invoice: Invoice; pointsAfter: number | null } | null = null;
+    let pointsAfter: number | null = null;
     try {
       created = await db.$transaction(async (tx) => {
       const maxOrder = await tx.order.aggregate({ where: { tenantId }, _max: { orderNumber: true } });
@@ -297,6 +400,24 @@ export async function POST(req: Request): Promise<Response> {
         }
       }
 
+      // Phase 8 — ATOMIC redemption: the points burn only succeeds when the
+      // member's live balance still covers the reward (conditional update).
+      // A concurrent redemption that spent the points first aborts this
+      // whole transaction — no double spends, no negative balances.
+      if (loyalty) {
+        const burn = await tx.user.updateMany({
+          where: {
+            id: loyalty.memberId,
+            role: "CUSTOMER",
+            loyaltyPoints: { gte: loyalty.reward.pointsCost },
+          },
+          data: { loyaltyPoints: { decrement: loyalty.reward.pointsCost } },
+        });
+        if (burn.count !== 1) {
+          throw new PointsSpentError();
+        }
+      }
+
       const order = await tx.order.create({
         data: {
           tenantId,
@@ -311,6 +432,16 @@ export async function POST(req: Request): Promise<Response> {
           itemsJson: JSON.stringify(snapshot),
           // Phase 7 — guest self-ordered via the QR menu (attribution).
           createdBySource: "CUSTOMER",
+          // Phase 8 — loyalty redemption captured on the order.
+          ...(loyalty
+            ? {
+                loyaltyUserId: loyalty.memberId,
+                loyaltyRewardId: loyalty.reward.id,
+                loyaltyRewardName: loyalty.reward.name,
+                loyaltyDiscount: loyalty.discount,
+                loyaltyPointsSpent: loyalty.reward.pointsCost,
+              }
+            : {}),
         },
       });
 
@@ -330,6 +461,10 @@ export async function POST(req: Request): Promise<Response> {
         total,
         status: "UNPAID",
         createdAt: order.createdAt.toISOString(),
+        // Phase 8 — redemption snapshot for the printed receipt.
+        ...(loyalty
+          ? { loyaltyDiscount: loyalty.discount, loyaltyRewardName: loyalty.reward.name }
+          : {}),
       };
 
       const invoice = await tx.invoice.create({
@@ -400,7 +535,30 @@ export async function POST(req: Request): Promise<Response> {
         });
       }
 
-      return { order, invoice };
+      // Phase 8 — the immutable ledger row: the redemption context is
+      // captured with the order for financial reconciliation.
+      if (loyalty) {
+        await tx.loyaltyTransaction.create({
+          data: {
+            tenantId,
+            userId: loyalty.memberId,
+            kind: "REDEMPTION",
+            points: -loyalty.reward.pointsCost,
+            orderNumber,
+            rewardId: loyalty.reward.id,
+            rewardName: loyalty.reward.name,
+            discountAmount: loyalty.discount,
+            clamped: loyalty.clamped,
+            note: `Redeemed on order #${orderNumber} · Table ${table.number}`,
+          },
+        });
+      }
+
+      return {
+        order,
+        invoice,
+        pointsAfter: loyalty ? loyalty.pointsBefore - loyalty.reward.pointsCost : null,
+      };
       });
     } catch (err) {
       if (err instanceof CartChangedError) {
@@ -409,11 +567,21 @@ export async function POST(req: Request): Promise<Response> {
           { status: 409 }
         );
       }
+      if (err instanceof PointsSpentError) {
+        return NextResponse.json(
+          {
+            error: "Not enough points for this reward.",
+            code: "INSUFFICIENT_POINTS",
+          },
+          { status: 400 }
+        );
+      }
       throw err;
     }
     if (!created) {
       return NextResponse.json({ error: "Failed to place the order." }, { status: 500 });
     }
+    pointsAfter = created.pointsAfter;
 
     /* ------------------------------ response + realtime ------------------------------ */
 
@@ -475,7 +643,47 @@ export async function POST(req: Request): Promise<Response> {
       });
     }
 
-    return NextResponse.json({ order: orderDTO, invoice: invoiceDTO }, { status: 201 });
+    // Phase 8 — platform audit entry for every loyalty redemption (the
+    // financial reconciliation trail pairs with the LoyaltyTransaction row).
+    if (loyalty) {
+      await logAudit({
+        actorEmail: loyalty.memberEmail,
+        actorName: loyalty.memberName,
+        action: "LOYALTY_REDEEMED",
+        targetType: "order",
+        targetName: `Order #${created.order.orderNumber} · ${table.tenant.name}`,
+        details: JSON.stringify({
+          tenantId,
+          memberId: loyalty.memberId,
+          rewardId: loyalty.reward.id,
+          rewardName: loyalty.reward.name,
+          pointsSpent: loyalty.reward.pointsCost,
+          discount: loyalty.discount,
+          clamped: loyalty.clamped,
+          orderNumber: created.order.orderNumber,
+        }),
+      });
+    }
+
+    return NextResponse.json(
+      {
+        order: orderDTO,
+        invoice: invoiceDTO,
+        // Phase 8 — the redemption outcome (balance after the burn).
+        ...(loyalty
+          ? {
+              loyalty: {
+                rewardName: loyalty.reward.name,
+                pointsSpent: loyalty.reward.pointsCost,
+                discount: loyalty.discount,
+                clamped: loyalty.clamped,
+                pointsAfter,
+              },
+            }
+          : {}),
+      },
+      { status: 201 }
+    );
   } catch (err) {
     console.error("[public/orders POST] failed", err);
     return NextResponse.json({ error: "Failed to place the order." }, { status: 500 });

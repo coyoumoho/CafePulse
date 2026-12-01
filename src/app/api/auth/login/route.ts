@@ -35,6 +35,14 @@ export async function POST(req: NextRequest) {
     if (adminPortal && user.role !== "SUPER_ADMIN") {
       return jsonError("This account does not have platform admin access.", 403);
     }
+    // Phase 8 — loyalty member accounts (role CUSTOMER) never sign into the
+    // staff app: their wallet lives in the QR menu with its own token type.
+    if (user.role === "CUSTOMER") {
+      return jsonError(
+        "This is a café loyalty account — please sign in from the café's QR menu.",
+        403
+      );
+    }
 
     const accessToken = await signAccessToken(user);
     const refreshToken = await issueRefreshToken(user.id);

@@ -1,13 +1,15 @@
 "use client";
 
-// Task 48 — Account Security card (Settings). Lets the signed-in OWNER or
-// MANAGER update their own sign-in password:
+// Phase 9 (Admin Account Security) — Account Security card (Settings). Lets
+// the signed-in OWNER or MANAGER update their own sign-in password:
 //   - the CURRENT password must be provided and is verified server-side
 //   - the new password is validated (≥ 8 chars, differs from current, matches
 //     the confirmation field)
-//   - on success every refresh token for the account is revoked — every OTHER
-//     device is signed out immediately — while this device receives a fresh
-//     session (access + refresh cookies) and stays signed in.
+//   - on success the session-revocation epoch is stamped atomically with the
+//     new hash (withAuth rejects every pre-epoch access token on its next
+//     request → every OTHER device is signed out IMMEDIATELY) and all refresh
+//     tokens are revoked grace-proof — while this device receives a fresh
+//     token pair minted after the epoch and stays signed in.
 
 import { useState } from "react";
 import { Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";

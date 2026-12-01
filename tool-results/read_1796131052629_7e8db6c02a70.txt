@@ -1,0 +1,1120 @@
+     1→// CafePulse shared domain types (used by both API routes and client components)
+     2→
+     3→export type UserRole = "SUPER_ADMIN" | "OWNER" | "MANAGER" | "STAFF";
+     4→export type TenantStatus = "TRIAL" | "ACTIVE" | "SUSPENDED";
+     5→export type Plan = "FREE" | "PRO" | "ENTERPRISE";
+     6→export type OrderStatus = "PENDING" | "PREPARING" | "READY" | "COMPLETED" | "CANCELLED";
+     7→export type OrderType = "DINE_IN" | "TAKEAWAY";
+     8→export type PaymentStatus = "UNPAID" | "PAID";
+     9→export type Lang = "ar" | "en" | "fr";
+    10→
+    11→export const TENANT_STATUSES: TenantStatus[] = ["TRIAL", "ACTIVE", "SUSPENDED"];
+    12→export const PLANS: Plan[] = ["FREE", "PRO", "ENTERPRISE"];
+    13→export const ORDER_STATUSES: OrderStatus[] = ["PENDING", "PREPARING", "READY", "COMPLETED", "CANCELLED"];
+    14→export const KITCHEN_STATUSES: OrderStatus[] = ["PENDING", "PREPARING", "READY"];
+    15→export const LANGS: Lang[] = ["ar", "en", "fr"];
+    16→
+    17→export const CURRENCIES = ["USD", "EUR", "MAD", "SAR", "AED", "GBP", "EGP", "TND", "DZD"] as const;
+    18→export type CurrencyCode = (typeof CURRENCIES)[number];
+    19→
+    20→/* ------------------------------ Phase 3 domain ------------------------------ */
+    21→
+    22→export const PAYMENT_METHODS = ["CASH", "CARD", "MOBILE"] as const;
+    23→export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+    24→
+    25→export const INGREDIENT_UNITS = ["g", "ml", "unit"] as const;
+    26→export type IngredientUnit = (typeof INGREDIENT_UNITS)[number];
+    27→
+    28→export const MOVEMENT_REASONS = ["RESTOCK", "ORDER", "ADJUSTMENT", "WASTE"] as const;
+    29→export type MovementReason = (typeof MOVEMENT_REASONS)[number];
+    30→
+    31→export interface AuthUser {
+    32→  id: string;
+    33→  name: string;
+    34→  email: string;
+    35→  role: UserRole;
+    36→  tenantId: string | null;
+    37→}
+    38→
+    39→export interface TenantInfo {
+    40→  id: string;
+    41→  name: string;
+    42→  slug: string;
+    43→  status: TenantStatus;
+    44→  plan: Plan;
+    45→  createdAt: string;
+    46→}
+    47→
+    48→export interface AuthResponse {
+    49→  user: AuthUser;
+    50→  tenant: TenantInfo | null;
+    51→}
+    52→
+    53→export interface RegisterPayload {
+    54→  cafeName: string;
+    55→  name: string;
+    56→  email: string;
+    57→  password: string;
+    58→}
+    59→
+    60→/* ------------------------------ menu & inventory ------------------------------ */
+    61→
+    62→export interface CategoryDTO {
+    63→  id: string;
+    64→  name: string;
+    65→  nameAr: string | null;
+    66→  nameFr: string | null;
+    67→  sortOrder: number;
+    68→  itemCount: number;
+    69→}
+    70→
+    71→export interface MenuItemDTO {
+    72→  id: string;
+    73→  name: string; // English (fallback)
+    74→  nameAr: string | null;
+    75→  nameFr: string | null;
+    76→  description: string | null;
+    77→  descriptionAr: string | null;
+    78→  descriptionFr: string | null;
+    79→  categoryId: string | null;
+    80→  categoryName: string | null;
+    81→  price: number;
+    82→  imageUrl: string | null;
+    83→  available: boolean;
+    84→  trackStock: boolean;
+    85→  stockCount: number;
+    86→  lowStockAt: number;
+    87→  createdAt: string;
+    88→}
+    89→
+    90→/* ------------------------------ orders & tables ------------------------------ */
+    91→
+    92→export interface OrderItemSnapshot {
+    93→  menuItemId?: string | null; // present on snapshots taken since Phase 3
+    94→  name: string;
+    95→  nameAr: string | null;
+    96→  nameFr: string | null;
+    97→  qty: number;
+    98→  price: number;
+    99→  notes: string | null;
+   100→  // Phase 4 dynamic pricing capture (optional — legacy snapshots lack them):
+   101→  basePrice?: number; // pre-adjustment menu price
+   102→  adjustmentPct?: number; // signed % applied by the rule
+   103→  ruleName?: string; // the rule that produced the adjustment
+   104→}
+   105→
+   106→export interface OrderDTO {
+   107→  id: string;
+   108→  orderNumber: number;
+   109→  customerName: string;
+   110→  status: OrderStatus;
+   111→  orderType: OrderType;
+   112→  paymentStatus: PaymentStatus;
+   113→  paymentMethod: string | null;
+   114→  total: number;
+   115→  items: OrderItemSnapshot[];
+   116→  notes: string | null;
+   117→  createdAt: string;
+   118→  tableId: string | null;
+   119→  tableNumber: number | null;
+   120→  tableLabel: string | null;
+   121→  invoiceId: string | null;
+   122→  invoiceNumber: number | null;
+   123→  /** Phase 7 — who entered the order: "CUSTOMER" (QR self-order), "STAFF"
+   124→   *  (waiter-assisted) or null on legacy rows. */
+   125→  createdBy: "CUSTOMER" | "STAFF" | null;
+   126→  /** Staff display-name snapshot when createdBy === "STAFF". */
+   127→  createdByName: string | null;
+   128→}
+   129→
+   130→export interface TableDTO {
+   131→  id: string;
+   132→  number: number;
+   133→  label: string | null;
+   134→  seats: number;
+   135→  qrToken: string;
+   136→  isActive: boolean;
+   137→  qrDataUrl: string; // PNG data-URL (client re-mints it from window.location.origin — see lib/qr-client.ts)
+   138→  menuUrl: string; // absolute customer menu URL encoded in the QR (`<origin>/menu?cafe=<slug>&table=<N>`)
+   139→  /** Live bill status (unpaid orders + shared cart) — computed per request. */
+   140→  bill: TableBillSummary;
+   141→}
+   142→
+   143→/* ------------------------------ table sessions & shared cart ------------------------------ */
+   144→
+   145→/** One line of the table's DB-persisted shared cart (live price included). */
+   146→export interface PublicCartLine {
+   147→  /** Cart line id (used for PATCH/DELETE mutations). */
+   148→  id: string;
+   149→  menuItemId: string;
+   150→  name: string;
+   151→  nameAr: string | null;
+   152→  nameFr: string | null;
+   153→  imageUrl: string | null;
+   154→  /** EFFECTIVE unit price right now (dynamic pricing applied). */
+   155→  price: number;
+   156→  qty: number;
+   157→  notes: string | null;
+   158→  stockLeft: number | null;
+   159→  /** False when the item went unavailable after it was added to the cart. */
+   160→  available: boolean;
+   161→}
+   162→
+   163→/** Session payload returned by every /api/public/session call. */
+   164→export interface PublicSessionResponse {
+   165→  /** The table's OPEN sitting — null until the first cart item / order. */
+   166→  session: { id: string; openedAt: string } | null;
+   167→  cart: PublicCartLine[];
+   168→  /** All non-cancelled orders of this sitting, newest first. */
+   169→  orders: OrderDTO[];
+   170→}
+   171→
+   172→/** Live per-table bill summary embedded in TableDTO. */
+   173→export interface TableBillSummary {
+   174→  sessionId: string | null;
+   175→  openedAt: string | null;
+   176→  /** Unpaid, non-cancelled orders currently on the bill. */
+   177→  orderCount: number;
+   178→  /** Computed total due (live tax rate), tax inclusive. */
+   179→  totalDue: number;
+   180→  /** Total item quantity currently sitting in the shared cart. */
+   181→  cartQty: number;
+   182→}
+   183→
+   184→/** One order inside a live table bill (itemized, computed from DB rows). */
+   185→export interface BillOrderDTO {
+   186→  id: string;
+   187→  orderNumber: number;
+   188→  createdAt: string;
+   189→  status: OrderStatus;
+   190→  paymentStatus: PaymentStatus;
+   191→  items: OrderItemSnapshot[];
+   192→  subtotal: number;
+   193→  total: number;
+   194→}
+   195→
+   196→/** Real-time itemized table bill (GET /api/tenant/tables/[id]/bill). */
+   197→export interface TableBillDTO {
+   198→  table: { id: string; number: number; label: string | null };
+   199→  session: { id: string; openedAt: string } | null;
+   200→  /** Shared cart lines — not sent to the kitchen yet. */
+   201→  cart: PublicCartLine[];
+   202→  /** Unpaid, non-cancelled orders of this table sitting. */
+   203→  orders: BillOrderDTO[];
+   204→  currency: string;
+   205→  taxRate: number;
+   206→  totals: { subtotal: number; taxAmount: number; total: number; itemCount: number };
+   207→  generatedAt: string;
+   208→}
+   209→
+   210→/** Response of POST /api/tenant/tables/[id]/settle — what was settled. */
+   211→export interface SettleTableResult {
+   212→  table: { id: string; number: number; label: string | null };
+   213→  settledOrders: number;
+   214→  paymentMethod: string;
+   215→  closedAt: string;
+   216→  /** The bill exactly as it was settled (for the PAID receipt print). */
+   217→  bill: TableBillDTO & { paymentMethod: string };
+   218→}
+   219→
+   220→/* ------------------------------ invoices ------------------------------ */
+   221→
+   222→/** Immutable receipt snapshot stored on the invoice row (contentJson). */
+   223→export interface ReceiptContent {
+   224→  tenantName: string;
+   225→  tenantAddress: string | null;
+   226→  tenantPhone: string | null;
+   227→  currency: string;
+   228→  orderNumber: number;
+   229→  orderType: OrderType;
+   230→  tableNumber: number | null;
+   231→  tableLabel: string | null;
+   232→  items: OrderItemSnapshot[];
+   233→  subtotal: number;
+   234→  taxRate: number;
+   235→  taxAmount: number;
+   236→  total: number;
+   237→  status: PaymentStatus;
+   238→  createdAt: string;
+   239→}
+   240→
+   241→export interface InvoiceDTO {
+   242→  id: string;
+   243→  number: number;
+   244→  orderId: string;
+   245→  orderNumber: number;
+   246→  tableNumber: number | null;
+   247→  status: PaymentStatus;
+   248→  subtotal: number;
+   249→  taxRate: number;
+   250→  taxAmount: number;
+   251→  total: number;
+   252→  currency: string;
+   253→  printedAt: string | null;
+   254→  createdAt: string;
+   255→}
+   256→
+   257→export interface InvoiceDetailDTO extends InvoiceDTO {
+   258→  content: ReceiptContent;
+   259→}
+   260→
+   261→/* ------------------------------ public (customer) ------------------------------ */
+   262→
+   263→export interface PublicMenuItem {
+   264→  id: string;
+   265→  name: string;
+   266→  nameAr: string | null;
+   267→  nameFr: string | null;
+   268→  description: string | null;
+   269→  descriptionAr: string | null;
+   270→  descriptionFr: string | null;
+   271→  price: number; // EFFECTIVE price (dynamic pricing applied — Phase 4)
+   272→  imageUrl: string | null;
+   273→  available: boolean;
+   274→  stockLeft: number | null; // when trackStock is on, remaining units (0 => sold out)
+   275→  basePrice?: number; // pre-adjustment price (present only when a rule applies)
+   276→  discountPct?: number; // positive number = % off (present only when discounted)
+   277→}
+   278→
+   279→export interface PublicCategory {
+   280→  id: string;
+   281→  name: string;
+   282→  nameAr: string | null;
+   283→  nameFr: string | null;
+   284→  items: PublicMenuItem[];
+   285→}
+   286→
+   287→export interface PublicMenuResponse {
+   288→  tenant: {
+   289→    name: string;
+   290→    currency: string;
+   291→    taxRate: number;
+   292→    address: string | null;
+   293→    phone: string | null;
+   294→  };
+   295→  table: {
+   296→    id: string;
+   297→    number: number;
+   298→    label: string | null;
+   299→    seats: number;
+   300→  };
+   301→  categories: PublicCategory[];
+   302→}
+   303→
+   304→export interface PlaceOrderPayload {
+   305→  /**
+   306→   * Deterministic table reference (new QR codes encode `/menu?cafe=<slug>&table=N`):
+   307→   * `cafe` = tenant slug, `table` = table number. Either this pair or a
+   308→   * legacy `qrToken` must be present — the server resolves the exact table
+   309→   * row the order is bound to (→ kitchen display routing).
+   310→   */
+   311→  cafe?: string;
+   312→  table?: number;
+   313→  /** Legacy table reference (pre-deterministic printed QR codes). */
+   314→  qrToken?: string;
+   315→  /**
+   316→   * checkout: true — convert the table's DB-persisted shared cart into an
+   317→   * order (the cart IS the order source; `items` is then rejected).
+   318→   */
+   319→  checkout?: boolean;
+   320→  items?: { menuItemId: string; quantity: number; notes?: string }[];
+   321→  customerName?: string;
+   322→}
+   323→
+   324→/* ------------------------------ tenant settings ------------------------------ */
+   325→
+   326→export interface TenantSettingsDTO {
+   327→  name: string;
+   328→  address: string | null;
+   329→  phone: string | null;
+   330→  currency: string;
+   331→  taxRate: number;
+   332→  autoPrintOnOrder: boolean;
+   333→  autoPrintOnSettle: boolean;
+   334→  /** Idle-table alert threshold in minutes (0 = disabled). */
+   335→  idleTableAlertMin: number;
+   336→  /** Financial threshold (tenant currency) that marks a waste event "high". */
+   337→  wasteAlertCost: number;
+   338→}
+   339→
+   340→/* ------------------------------ Phase 3: analytics ------------------------------ */
+   341→
+   342→export interface AnalyticsHourPoint {
+   343→  hour: number; // 0–23
+   344→  orders: number;
+   345→  revenue: number;
+   346→}
+   347→
+   348→export interface PaymentMethodTotal {
+   349→  method: string; // CASH | CARD | MOBILE
+   350→  count: number;
+   351→  amount: number;
+   352→}
+   353→
+   354→export interface CategoryRevenuePoint {
+   355→  id: string;
+   356→  name: string;
+   357→  nameAr: string | null;
+   358→  nameFr: string | null;
+   359→  revenue: number;
+   360→  qty: number;
+   361→}
+   362→
+   363→export interface AnalyticsKpis {
+   364→  grossRevenue: number; // sum of non-cancelled order totals (tax inclusive)
+   365→  netRevenue: number; // gross − collected tax
+   366→  taxCollected: number;
+   367→  totalOrders: number; // non-cancelled orders in range
+   368→  avgOrderValue: number;
+   369→  activeOrders: number; // live PENDING/PREPARING/READY count (not range-bound)
+   370→  cogs: number; // estimated cost of goods sold in range (recipes + unit costs)
+   371→  netProfit: number; // net revenue − COGS
+   372→  lowStockCount: number; // ingredients at/below their alert threshold (live)
+   373→}
+   374→
+   375→export interface AnalyticsOverview {
+   376→  range: { from: string; to: string };
+   377→  currency: string;
+   378→  kpis: AnalyticsKpis;
+   379→  revenueSeries: DayPoint[];
+   380→  hourly: AnalyticsHourPoint[];
+   381→  topItems: TopItem[];
+   382→  categoryRevenue: CategoryRevenuePoint[];
+   383→  paymentTotals: PaymentMethodTotal[];
+   384→}
+   385→
+   386→/* ------------------------------ Phase 3: financial reports ------------------------------ */
+   387→
+   388→export interface ReportDailyRow {
+   389→  date: string; // YYYY-MM-DD
+   390→  orders: number;
+   391→  gross: number;
+   392→  tax: number;
+   393→  net: number;
+   394→}
+   395→
+   396→export interface ReportItemRow {
+   397→  name: string;
+   398→  qty: number;
+   399→  revenue: number;
+   400→}
+   401→
+   402→export interface FinancialReport {
+   403→  tenant: {
+   404→    name: string;
+   405→    currency: string;
+   406→    taxRate: number;
+   407→    address: string | null;
+   408→    phone: string | null;
+   409→  };
+   410→  range: { from: string; to: string; days: number };
+   411→  generatedAt: string;
+   412→  summary: {
+   413→    grossRevenue: number;
+   414→    netRevenue: number;
+   415→    taxCollected: number;
+   416→    totalOrders: number;
+   417→    avgOrderValue: number;
+   418→    paidOrders: number;
+   419→    unpaidOrders: number;
+   420→    cancelledOrders: number;
+   421→    paymentTotals: PaymentMethodTotal[];
+   422→    invoiceCount: number;
+   423→    invoiceTotal: number;
+   424→  };
+   425→  daily: ReportDailyRow[];
+   426→  items: ReportItemRow[];
+   427→  categories: CategoryRevenuePoint[];
+   428→}
+   429→
+   430→/* ------------------------------ Phase 3: profit & margins ------------------------------ */
+   431→
+   432→export interface MarginItemRow {
+   433→  id: string;
+   434→  name: string;
+   435→  nameAr: string | null;
+   436→  nameFr: string | null;
+   437→  categoryName: string | null;
+   438→  price: number;
+   439→  cost: number; // per serving (recipe-derived, or the direct unit cost)
+   440→  margin: number; // price − cost
+   441→  marginPct: number;
+   442→  costConfigured: boolean; // false when no recipe AND no direct cost is set
+   443→  qtySold: number;
+   444→  revenue: number;
+   445→  profit: number; // qtySold × margin over the range
+   446→}
+   447→
+   448→export interface MarginCategoryRow {
+   449→  id: string | null;
+   450→  name: string;
+   451→  nameAr: string | null;
+   452→  nameFr: string | null;
+   453→  itemCount: number;
+   454→  qtySold: number;
+   455→  revenue: number;
+   456→  cost: number;
+   457→  profit: number;
+   458→  avgMarginPct: number; // revenue-weighted average margin
+   459→}
+   460→
+   461→export interface MarginsInsight {
+   462→  range: { from: string; to: string };
+   463→  currency: string;
+   464→  summary: {
+   465→    totalRevenue: number;
+   466→    totalCost: number;
+   467→    totalProfit: number;
+   468→    avgMarginPct: number;
+   469→    lossItems: number; // items with a negative margin
+   470→    unconfiguredItems: number; // items with no cost configuration at all
+   471→  };
+   472→  items: MarginItemRow[];
+   473→  categories: MarginCategoryRow[];
+   474→}
+   475→
+   476→/* ------------------------------ Phase 3: inventory ------------------------------ */
+   477→
+   478→export interface IngredientDTO {
+   479→  id: string;
+   480→  name: string;
+   481→  nameAr: string | null;
+   482→  nameFr: string | null;
+   483→  unit: string; // g | ml | unit
+   484→  unitCost: number;
+   485→  stockQty: number;
+   486→  lowStockAt: number;
+   487→  isLow: boolean;
+   488→  usedInCount: number; // how many menu items reference it in their recipe
+   489→  updatedAt: string;
+   490→}
+   491→
+   492→export interface StockMovementDTO {
+   493→  id: string;
+   494→  ingredientId: string;
+   495→  ingredientName: string;
+   496→  delta: number; // + restock / − consumption
+   497→  reason: string; // RESTOCK | ORDER | ADJUSTMENT
+   498→  note: string | null;
+   499→  actorName: string;
+   500→  createdAt: string;
+   501→}
+   502→
+   503→export interface RecipeLineDTO {
+   504→  ingredientId: string;
+   505→  name: string;
+   506→  nameAr: string | null;
+   507→  nameFr: string | null;
+   508→  unit: string;
+   509→  qty: number; // per serving
+   510→  unitCost: number;
+   511→  lineCost: number; // qty × unitCost
+   512→}
+   513→
+   514→export interface RecipeDTO {
+   515→  menuItemId: string;
+   516→  name: string;
+   517→  nameAr: string | null;
+   518→  nameFr: string | null;
+   519→  categoryId: string | null;
+   520→  categoryName: string | null;
+   521→  price: number;
+   522→  imageUrl: string | null;
+   523→  unitCost: number | null; // direct per-serving cost override
+   524→  costPerServing: number; // recipe cost when lines exist, else unitCost ?? 0
+   525→  lines: RecipeLineDTO[];
+   526→}
+   527→
+   528→/* ------------------------------ analytics (Phase 1/2 legacy) ------------------------------ */
+   529→
+   530→export interface DayPoint {
+   531→  date: string;
+   532→  label: string;
+   533→  revenue: number;
+   534→  orders: number;
+   535→}
+   536→
+   537→export interface TopItem {
+   538→  name: string;
+   539→  qty: number;
+   540→  revenue: number;
+   541→}
+   542→
+   543→export interface TenantOverview {
+   544→  todayRevenue: number;
+   545→  todayOrders: number;
+   546→  totalRevenue: number;
+   547→  totalOrders: number;
+   548→  menuCount: number;
+   549→  staffCount: number;
+   550→  weekSeries: DayPoint[];
+   551→  topItems: TopItem[];
+   552→  recentOrders: OrderDTO[];
+   553→  /** Phase 5 — kitchen waste over the last 7 days (cost + servings). */
+   554→  waste7d: { cost: number; servings: number };
+   555→}
+   556→
+   557→export interface SignupPoint {
+   558→  date: string;
+   559→  label: string;
+   560→  count: number;
+   561→}
+   562→
+   563→export interface RecentTenant {
+   564→  id: string;
+   565→  name: string;
+   566→  status: TenantStatus;
+   567→  plan: Plan;
+   568→  createdAt: string;
+   569→  ownerName: string;
+   570→  ownerEmail: string;
+   571→}
+   572→
+   573→export interface AdminStats {
+   574→  totalTenants: number;
+   575→  activeTenants: number;
+   576→  trialTenants: number;
+   577→  suspendedTenants: number;
+   578→  totalUsers: number;
+   579→  totalOrders: number;
+   580→  totalRevenue: number;
+   581→  signups: SignupPoint[];
+   582→  planDistribution: { plan: Plan; count: number }[];
+   583→  recentTenants: RecentTenant[];
+   584→}
+   585→
+   586→export interface AdminTenantRow {
+   587→  id: string;
+   588→  name: string;
+   589→  slug: string;
+   590→  status: TenantStatus;
+   591→  plan: Plan;
+   592→  createdAt: string;
+   593→  ownerName: string;
+   594→  ownerEmail: string;
+   595→  userCount: number;
+   596→  orderCount: number;
+   597→  revenue: number;
+   598→}
+   599→
+   600→export interface TenantUserRow {
+   601→  id: string;
+   602→  name: string;
+   603→  email: string;
+   604→  role: UserRole;
+   605→  createdAt: string;
+   606→}
+   607→
+   608→/** Team member row for the café Owner's staff management view. */
+   609→export interface StaffRow {
+   610→  id: string;
+   611→  name: string;
+   612→  email: string;
+   613→  role: UserRole;
+   614→  isActive: boolean;
+   615→  createdAt: string;
+   616→}
+   617→
+   618→export interface AdminTenantDetail {
+   619→  tenant: AdminTenantRow;
+   620→  users: TenantUserRow[];
+   621→  menuCount: number;
+   622→  recentOrders: OrderDTO[];
+   623→}
+   624→
+   625→export interface AuditEntry {
+   626→  id: string;
+   627→  actorEmail: string;
+   628→  actorName: string;
+   629→  action: string;
+   630→  targetType: string | null;
+   631→  targetName: string | null;
+   632→  details: string | null;
+   633→  createdAt: string;
+   634→}
+   635→
+   636→/* ------------------------------ Phase 4: Smart Module ------------------------------ */
+   637→
+   638→export const WEATHER_CONDITIONS = ["SUNNY", "PARTLY_CLOUDY", "CLOUDY", "RAINY", "STORM", "WINDY"] as const;
+   639→export type WeatherCondition = (typeof WEATHER_CONDITIONS)[number];
+   640→
+   641→export const PRICING_TRIGGERS = ["PEAK_HOURS", "LOW_DEMAND", "SCHEDULE"] as const;
+   642→export type PricingTrigger = (typeof PRICING_TRIGGERS)[number];
+   643→
+   644→export const PRICING_SCOPES = ["ALL", "HIGH_MARGIN", "CATEGORY"] as const;
+   645→export type PricingScope = (typeof PRICING_SCOPES)[number];
+   646→
+   647→export type TempPreference = "HOT" | "COLD" | "NEUTRAL";
+   648→
+   649→export interface WeatherDayDTO {
+   650→  date: string; // YYYY-MM-DD
+   651→  condition: WeatherCondition;
+   652→  tempHigh: number;
+   653→  tempLow: number;
+   654→  source: "SIMULATED" | "MANUAL";
+   655→}
+   656→
+   657→export interface CalendarEventDTO {
+   658→  id: string;
+   659→  date: string; // YYYY-MM-DD
+   660→  title: string;
+   661→  impactFactor: number;
+   662→  notes: string | null;
+   663→}
+   664→
+   665→export interface PricingRuleDTO {
+   666→  id: string;
+   667→  name: string;
+   668→  trigger: PricingTrigger;
+   669→  daysOfWeek: number[]; // 0=Sunday..6=Saturday
+   670→  startMinute: number;
+   671→  endMinute: number;
+   672→  scope: PricingScope;
+   673→  categoryId: string | null;
+   674→  categoryName: string | null;
+   675→  marginThreshold: number;
+   676→  adjustmentPct: number;
+   677→  minMarginPct: number;
+   678→  priority: number;
+   679→  isActive: boolean;
+   680→  createdAt: string;
+   681→}
+   682→
+   683→/** Effective price of one menu item at the moment of computation. */
+   684→export interface PricePreviewItem {
+   685→  menuItemId: string;
+   686→  name: string;
+   687→  nameAr: string | null;
+   688→  nameFr: string | null;
+   689→  categoryName: string | null;
+   690→  basePrice: number;
+   691→  cost: number; // per serving
+   692→  baseMarginPct: number;
+   693→  adjustedPrice: number;
+   694→  adjustmentPct: number;
+   695→  ruleId: string | null;
+   696→  ruleName: string | null;
+   697→  clamped: boolean; // guardrail clamped the adjustment
+   698→  finalMarginPct: number;
+   699→  hasRule: boolean; // an active rule currently applies
+   700→}
+   701→
+   702→export interface PriceAdjustmentLogDTO {
+   703→  id: string;
+   704→  itemName: string;
+   705→  ruleName: string;
+   706→  basePrice: number;
+   707→  adjustedPrice: number;
+   708→  adjustmentPct: number;
+   709→  finalMarginPct: number;
+   710→  clamped: boolean;
+   711→  source: "ORDER" | "PREVIEW";
+   712→  createdAt: string;
+   713→}
+   714→
+   715→/** One forecast horizon day with the factors that shaped it. */
+   716→export interface ForecastDayDTO {
+   717→  date: string; // YYYY-MM-DD
+   718→  condition: WeatherCondition;
+   719→  tempHigh: number;
+   720→  tempLow: number;
+   721→  weatherSource: "SIMULATED" | "MANUAL";
+   722→  eventFactor: number;
+   723→  eventTitles: string[];
+   724→}
+   725→
+   726→export interface ForecastItemDayDTO {
+   727→  date: string;
+   728→  predictedDemand: number;
+   729→  suggestedPrep: number;
+   730→  expectedSurplus: number;
+   731→  confidence: number; // 0–1 — persisted & audited
+   732→  baseDemand: number;
+   733→  dowFactor: number;
+   734→  weatherFactor: number;
+   735→  eventFactor: number;
+   736→  trendFactor: number;
+   737→}
+   738→
+   739→export interface ForecastItemDTO {
+   740→  menuItemId: string;
+   741→  name: string;
+   742→  nameAr: string | null;
+   743→  nameFr: string | null;
+   744→  categoryName: string | null;
+   745→  available: boolean;
+   746→  totalPredicted: number; // horizon total
+   747→  avgConfidence: number;
+   748→  perDay: ForecastItemDayDTO[]; // aligned with the run's days[]
+   749→}
+   750→
+   751→export interface PrepIngredientRowDTO {
+   752→  ingredientId: string;
+   753→  name: string;
+   754→  nameAr: string | null;
+   755→  nameFr: string | null;
+   756→  unit: string;
+   757→  neededQty: number;
+   758→  stockQty: number;
+   759→  shortfall: number;
+   760→  isLow: boolean;
+   761→}
+   762→
+   763→export interface PrepPlanDayDTO {
+   764→  date: string;
+   765→  ingredients: PrepIngredientRowDTO[];
+   766→}
+   767→
+   768→export interface ForecastRunDTO {
+   769→  runId: string;
+   770→  createdAt: string;
+   771→  horizonDays: number;
+   772→  dataWindowDays: number; // tenant-wide days with sales in the training window
+   773→  avgConfidence: number;
+   774→  currency: string;
+   775→  days: ForecastDayDTO[];
+   776→  items: ForecastItemDTO[];
+   777→  prepByDay: PrepPlanDayDTO[];
+   778→}
+   779→
+   780→export interface ForecastRunHistoryEntry {
+   781→  runId: string;
+   782→  createdAt: string;
+   783→  itemCount: number;
+   784→  horizonDays: number;
+   785→  avgConfidence: number;
+   786→}
+   787→
+   788→export interface SmartForecastResponse {
+   789→  hasRun: boolean;
+   790→  run: ForecastRunDTO | null;
+   791→  history: ForecastRunHistoryEntry[];
+   792→  currency: string;
+   793→}
+   794→
+   795→export interface SmartPricingResponse {
+   796→  currency: string;
+   797→  now: string;
+   798→  rules: PricingRuleDTO[];
+   799→  preview: PricePreviewItem[];
+   800→  logs: PriceAdjustmentLogDTO[];
+   801→}
+   802→
+   803→export interface SmartInsightResponse {
+   804→  text: string;
+   805→  model: string;
+   806→  generatedAt: string;
+   807→}
+   808→
+   809→/* ------------------------------ Phase 5: Waste Tracking ------------------------------ */
+   810→
+   811→export const WASTE_SOURCES = ["SCALE", "POS", "MANUAL"] as const;
+   812→export type WasteSource = (typeof WASTE_SOURCES)[number];
+   813→
+   814→export const WASTE_REASONS = [
+   815→  "OVER_PREP",
+   816→  "EXPIRED",
+   817→  "SPILLED",
+   818→  "QUALITY",
+   819→  "CUSTOMER_RETURN",
+   820→  "PREP_ERROR",
+   821→  "OTHER",
+   822→] as const;
+   823→export type WasteReason = (typeof WASTE_REASONS)[number];
+   824→
+   825→/** Reasons that indicate PREP EXCESS (addressable by prep tuning). */
+   826→export const OVER_PREP_WASTE_REASONS: readonly WasteReason[] = ["OVER_PREP", "EXPIRED"];
+   827→
+   828→export const WASTE_SHIFTS = ["MORNING", "AFTERNOON", "EVENING"] as const;
+   829→export type WasteShift = (typeof WASTE_SHIFTS)[number];
+   830→
+   831→/** One ingredient-loss line computed from a recipe standard. */
+   832→export interface IngredientLossLine {
+   833→  ingredientId: string;
+   834→  name: string;
+   835→  nameAr: string | null;
+   836→  nameFr: string | null;
+   837→  unit: string;
+   838→  qty: number; // lost quantity
+   839→  unitCost: number;
+   840→  cost: number; // qty × unitCost
+   841→  recipeQty: number; // recipe standard per serving
+   842→}
+   843→
+   844→/** Result of expanding a discard against its recipe standard. */
+   845→export interface WasteAnalysis {
+   846→  kind: "MENU_ITEM" | "INGREDIENT";
+   847→  servings: number;
+   848→  servingWeightGrams: number | null; // recipe-standard serving weight (g + ml)
+   849→  measuredWeightGrams: number | null;
+   850→  method: "WEIGHT" | "SERVINGS";
+   851→  lines: IngredientLossLine[];
+   852→  estimatedCost: number;
+   853→  costConfigured: boolean;
+   854→}
+   855→
+   856→export interface WasteLogDTO {
+   857→  id: string;
+   858→  kind: "MENU_ITEM" | "INGREDIENT";
+   859→  menuItemId: string | null;
+   860→  itemName: string;
+   861→  ingredientId: string | null;
+   862→  ingredientName: string | null;
+   863→  source: WasteSource;
+   864→  reason: WasteReason;
+   865→  shift: WasteShift;
+   866→  weightGrams: number | null;
+   867→  servings: number;
+   868→  method: "WEIGHT" | "SERVINGS";
+   869→  estimatedCost: number;
+   870→  note: string | null;
+   871→  actorName: string;
+   872→  createdAt: string;
+   873→  lossLines: IngredientLossLine[];
+   874→}
+   875→
+   876→/** Stock movements created by one waste log (scale/POS deduction impact). */
+   877→export interface WasteStockImpact {
+   878→  ingredientId: string;
+   879→  name: string;
+   880→  delta: number; // negative
+   881→}
+   882→
+   883→export interface LogWasteResponse {
+   884→  log: WasteLogDTO;
+   885→  analysis: WasteAnalysis;
+   886→  stockImpact: WasteStockImpact[];
+   887→}
+   888→
+   889→/** Menu item row for the waste logging form (scale + POS quick log). */
+   890→export interface WasteContextItem {
+   891→  id: string;
+   892→  name: string;
+   893→  nameAr: string | null;
+   894→  nameFr: string | null;
+   895→  categoryName: string | null;
+   896→  price: number;
+   897→  costPerServing: number;
+   898→  servingWeightGrams: number | null; // null → servings-based logging only
+   899→  recipeLineCount: number;
+   900→  imageUrl: string | null;
+   901→  available: boolean;
+   902→}
+   903→
+   904→export interface WasteContextIngredient {
+   905→  id: string;
+   906→  name: string;
+   907→  nameAr: string | null;
+   908→  nameFr: string | null;
+   909→  unit: string;
+   910→  unitCost: number;
+   911→  stockQty: number;
+   912→}
+   913→
+   914→export interface WasteContextResponse {
+   915→  items: WasteContextItem[];
+   916→  ingredients: WasteContextIngredient[];
+   917→}
+   918→
+   919→export interface WasteKpis {
+   920→  totalCost: number;
+   921→  totalServings: number;
+   922→  logCount: number;
+   923→  todayCost: number;
+   924→  recoverableCost: number; // OVER_PREP + EXPIRED cost — addressable via prep tuning
+   925→  costPerDay: number;
+   926→  worstItemName: string | null;
+   927→  worstItemCost: number;
+   928→}
+   929→
+   930→export interface WasteDayPoint {
+   931→  date: string;
+   932→  label: string;
+   933→  cost: number;
+   934→  servings: number;
+   935→}
+   936→
+   937→export interface WasteReasonSlice {
+   938→  reason: WasteReason;
+   939→  cost: number;
+   940→  servings: number;
+   941→  count: number;
+   942→}
+   943→
+   944→export interface WasteItemRow {
+   945→  menuItemId: string | null;
+   946→  name: string;
+   947→  cost: number;
+   948→  servings: number;
+   949→  count: number;
+   950→}
+   951→
+   952→export interface WasteShiftSlice {
+   953→  shift: WasteShift;
+   954→  cost: number;
+   955→  count: number;
+   956→}
+   957→
+   958→export interface WasteIngredientRow {
+   959→  ingredientId: string | null;
+   960→  name: string;
+   961→  nameAr: string | null;
+   962→  nameFr: string | null;
+   963→  unit: string;
+   964→  qty: number;
+   965→  cost: number;
+   966→}
+   967→
+   968→export interface WasteAnalytics {
+   969→  range: { from: string; to: string; days: number };
+   970→  currency: string;
+   971→  kpis: WasteKpis;
+   972→  series: WasteDayPoint[];
+   973→  byReason: WasteReasonSlice[];
+   974→  byShift: WasteShiftSlice[];
+   975→  byItem: WasteItemRow[];
+   976→  byIngredient: WasteIngredientRow[];
+   977→  recentLogs: WasteLogDTO[];
+   978→}
+   979→
+   980→export interface PrepAdjustmentDTO {
+   981→  id: string;
+   982→  menuItemId: string;
+   983→  itemName: string;
+   984→  nameAr: string | null;
+   985→  nameFr: string | null;
+   986→  currentPrep: number;
+   987→  suggestedPrep: number;
+   988→  delta: number; // suggested − current (negative = cut)
+   989→  demandAvg: number;
+   990→  soldQty: number;
+   991→  wasteQty: number;
+   992→  overPrepWasteQty: number;
+   993→  windowDays: number;
+   994→  dailySaving: number;
+   995→  confidence: number; // 0–1
+   996→  status: "PENDING" | "ACCEPTED" | "DISMISSED";
+   997→  createdAt: string;
+   998→}
+   999→
+  1000→export interface PrepRunResponse {
+  1001→  generated: number;
+  1002→  suggestions: PrepAdjustmentDTO[];
+  1003→}
+  1004→
+  1005→export interface PrepListResponse {
+  1006→  pending: PrepAdjustmentDTO[];
+  1007→  history: PrepAdjustmentDTO[];
+  1008→}
+  1009→
+  1010→export interface SpecialCompositionLine {
+  1011→  ingredientId: string;
+  1012→  name: string;
+  1013→  unit: string;
+  1014→  qty: number; // per serving
+  1015→  unitCost: number;
+  1016→  cost: number;
+  1017→}
+  1018→
+  1019→export interface SpecialSuggestionDTO {
+  1020→  id: string;
+  1021→  name: string;
+  1022→  nameAr: string | null;
+  1023→  nameFr: string | null;
+  1024→  description: string;
+  1025→  descriptionAr: string | null;
+  1026→  descriptionFr: string | null;
+  1027→  baseMenuItemId: string | null;
+  1028→  baseItemName: string;
+  1029→  surplusIngredientId: string;
+  1030→  surplusIngredientName: string;
+  1031→  surplusQty: number;
+  1032→  servingsFromSurplus: number;
+  1033→  composition: SpecialCompositionLine[];
+  1034→  estimatedCost: number;
+  1035→  suggestedPrice: number;
+  1036→  marginPct: number;
+  1037→  potentialRecovery: number;
+  1038→  confidence: number;
+  1039→  source: "AI" | "RULE";
+  1040→  status: "PENDING" | "PUBLISHED" | "DISMISSED";
+  1041→  publishedMenuItemId: string | null;
+  1042→  createdAt: string;
+  1043→}
+  1044→
+  1045→export interface SpecialsRunResponse {
+  1046→  generated: number;
+  1047→  suggestions: SpecialSuggestionDTO[];
+  1048→}
+  1049→
+  1050→export interface SpecialsListResponse {
+  1051→  pending: SpecialSuggestionDTO[];
+  1052→  history: SpecialSuggestionDTO[];
+  1053→}
+  1054→
+  1055→/* ------------------------------ Phase 6: notifications ------------------------------ */
+  1056→
+  1057→/**
+  1058→ * Realtime notification & alert engine types. Every notification is persisted
+  1059→ * per-recipient (fan-out), tenant-isolated, localized on the CLIENT via
+  1060→ * `notif.<TYPE>.title` / `notif.<TYPE>.message` i18n keys + the `payload` map —
+  1061→ * the stored `title`/`message` strings are the canonical English fallback.
+  1062→ */
+  1063→export const NOTIFICATION_TYPES = [
+  1064→  "ORDER_NEW",
+  1065→  "ORDER_READY",
+  1066→  "ORDER_CANCELLED",
+  1067→  "BILL_REQUESTED",
+  1068→  "TABLE_IDLE",
+  1069→  "STOCK_LOW",
+  1070→  "STOCK_OUT",
+  1071→  "WASTE_HIGH",
+  1072→  "PREP_ADJUSTMENT",
+  1073→  "SURPLUS_SPECIAL",
+  1074→  "STAFF_JOINED",
+  1075→  "STAFF_ROLE_CHANGED",
+  1076→  "TRIAL_EXPIRING",
+  1077→] as const;
+  1078→
+  1079→export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+  1080→
+  1081→/** Distinct alert chimes: pleasant double-chime vs soft urgent pulse. */
+  1082→export type NotificationSoundKind = "action" | "urgent";
+  1083→
+  1084→/** Which chime a notification type plays (client-side audio alert system). */
+  1085→export const NOTIFICATION_SOUNDS: Record<NotificationType, NotificationSoundKind> = {
+  1086→  ORDER_NEW: "action",
+  1087→  ORDER_READY: "action",
+  1088→  ORDER_CANCELLED: "urgent",
+  1089→  BILL_REQUESTED: "action",
+  1090→  TABLE_IDLE: "urgent",
+  1091→  STOCK_LOW: "urgent",
+  1092→  STOCK_OUT: "urgent",
+  1093→  WASTE_HIGH: "urgent",
+  1094→  PREP_ADJUSTMENT: "action",
+  1095→  SURPLUS_SPECIAL: "action",
+  1096→  STAFF_JOINED: "action",
+  1097→  STAFF_ROLE_CHANGED: "action",
+  1098→  TRIAL_EXPIRING: "urgent",
+  1099→};
+  1100→
+  1101→export interface NotificationDTO {
+  1102→  id: string;
+  1103→  type: NotificationType;
+  1104→  /** Canonical fallback text (client localizes via type + payload). */
+  1105→  title: string;
+  1106→  message: string;
+  1107→  /** Hash-route deep link, e.g. "dashboard/orders" or "kitchen". */
+  1108→  link: string | null;
+  1109→  /** Localization params: {table, number, count, item, name...}. */
+  1110→  payload: Record<string, string | number>;
+  1111→  isRead: boolean;
+  1112→  createdAt: string;
+  1113→}
+  1114→
+  1115→export interface NotificationsResponse {
+  1116→  notifications: NotificationDTO[];
+  1117→  unread: number;
+  1118→  soundMuted: boolean;
+  1119→}
+  1120→

@@ -37,8 +37,10 @@ export function SettingsView() {
   const { t } = useI18n();
   const role = useAuthStore((s) => s.user?.role);
   const isOwner = role === "OWNER";
-  // Task 48 — password self-service is for owners & managers; the master
-  // workspace reset (danger zone) is owner-only (mirrored by the API).
+  // Phase 9 (Admin Account Security) — password self-service is for owners &
+  // managers; changing it revokes every session on all other devices
+  // immediately. The master workspace reset (danger zone) is owner-only
+  // (mirrored by the API).
   const canManagePassword = role === "OWNER" || role === "MANAGER";
 
   const { data, error, loading, refreshing, refresh, setData } = useApiData<{

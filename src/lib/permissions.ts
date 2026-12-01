@@ -69,6 +69,13 @@ export const PERMISSIONS = {
   "waste:read": ["OWNER", "MANAGER", "STAFF"],
   "waste:log": ["OWNER", "MANAGER", "STAFF"], // log discard events (scale / POS / manual)
   "waste:manage": ["OWNER", "MANAGER"], // run engines, adopt/dismiss suggestions, delete logs
+
+  // Phase 8 — Digital Loyalty & Rewards program: points engine, rewards
+  // catalog, members and the redemption ledger. Management-level (the program
+  // drives pricing/margin decisions); members themselves interact through the
+  // PUBLIC /api/public/loyalty/* endpoints with their own member tokens.
+  "loyalty:read": ["OWNER", "MANAGER"],
+  "loyalty:manage": ["OWNER", "MANAGER"], // rewards CRUD, program settings, point adjustments
 } as const satisfies Record<string, readonly UserRole[]>;
 
 export type Permission = keyof typeof PERMISSIONS;

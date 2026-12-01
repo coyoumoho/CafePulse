@@ -346,7 +346,7 @@ export function WaiterView() {
   };
 
   /* -- derived display values -- */
-  const billTotal = bill?.totals.totalDue ?? selectedTable?.bill.totalDue ?? 0;
+  const billTotal = bill?.totals.total ?? selectedTable?.bill.totalDue ?? 0;
   const billOrderCount = bill?.orders.length ?? selectedTable?.bill.orderCount ?? 0;
   const guestCartQty =
     bill?.cart.reduce((sum, line) => sum + line.qty, 0) ?? selectedTable?.bill.cartQty ?? 0;

@@ -155,8 +155,18 @@ export const PATCH = withAuth<{ id: string }>(
 
       case "reset-password": {
         const tempPassword = `cafe-${randomBytes(4).toString("hex")}`;
-        await db.user.update({ where: { id }, data: { passwordHash: await hashPassword(tempPassword) } });
-        // Force re-authentication everywhere: all sessions are terminated.
+        // Phase 9 — the temp hash + the session-revocation epoch are written
+        // atomically: every access token minted before this instant is dead
+        // on its very next request (withAuth checks sessionsRevokedAt).
+        await db.user.update({
+          where: { id },
+          data: {
+            passwordHash: await hashPassword(tempPassword),
+            sessionsRevokedAt: new Date(),
+          },
+        });
+        // Force re-authentication everywhere: all sessions are terminated
+        // (REVOKED_ALL — grace-proof, no multi-tab window).
         await revokeAllUserTokens(id);
         await logAudit({
           actorEmail: ctx.user.email,

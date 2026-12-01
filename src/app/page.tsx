@@ -27,6 +27,7 @@ const DASHBOARD_VIEWS = [
   "dashboard/margins",
   "dashboard/smart",
   "dashboard/waste",
+  "dashboard/loyalty",
   "dashboard/inventory",
   "dashboard/menu",
   "dashboard/orders",

@@ -21,10 +21,11 @@ function toStaffRow(u: { id: string; name: string; email: string; role: string; 
   };
 }
 
-/** OWNER-only: list every member of the caller's café workspace. */
+/** OWNER-only: list every member of the caller's café workspace (loyalty
+ *  member accounts — role CUSTOMER — are managed in the Loyalty view). */
 export const GET = withAuth({ permission: "staff:manage", requireTenant: true }, async (_req, ctx) => {
   const users = await db.user.findMany({
-    where: { tenantId: ctx.tenantId },
+    where: { tenantId: ctx.tenantId, role: { not: "CUSTOMER" } },
     orderBy: [{ role: "asc" }, { createdAt: "asc" }],
   });
   return NextResponse.json({ staff: users.map(toStaffRow) });

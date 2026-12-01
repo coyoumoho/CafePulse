@@ -97,6 +97,9 @@ const USER_ROLE_STYLES: Record<UserRole, string> = {
   OWNER: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30",
   MANAGER: "bg-primary/10 text-primary border-primary/30",
   STAFF: "bg-muted text-muted-foreground border-border",
+  // Phase 8 — loyalty member accounts (never rendered in staff UIs, but the
+  // badge stays type-complete).
+  CUSTOMER: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
 };
 
 const USER_ROLE_KEYS: Record<UserRole, string> = {
@@ -104,6 +107,7 @@ const USER_ROLE_KEYS: Record<UserRole, string> = {
   OWNER: "status.role.owner",
   MANAGER: "status.role.manager",
   STAFF: "status.role.staff",
+  CUSTOMER: "status.role.customer",
 };
 
 export function UserRoleBadge({ role }: { role: UserRole }) {

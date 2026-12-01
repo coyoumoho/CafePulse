@@ -12,6 +12,7 @@ import {
   BadgeCheck,
   Copy,
   Download,
+  Gift,
   Pencil,
   Printer,
   QrCode,
@@ -359,10 +360,31 @@ export function TablesManager() {
         toast.success(
           t("tables.settledToast", { number: target.number, count: res.data.settledOrders })
         );
+        // Phase 8 — points the checked-in loyalty member just earned.
+        if (res.data.loyaltyAccrual) {
+          toast.success(
+            t("tables.loyaltyAccruedToast", {
+              points: res.data.loyaltyAccrual.points,
+              name: res.data.loyaltyAccrual.memberName,
+            })
+          );
+        }
         // Auto-print the PAID bill when the tenant asked for it — the payload
         // carries the bill exactly as it was settled (real DB data).
         if (settings?.autoPrintOnSettle) {
-          printHtml(buildTableBillHtml(res.data.bill, lang, tenant?.name ?? ""));
+          printHtml(
+            buildTableBillHtml(
+              res.data.bill,
+              lang,
+              tenant?.name ?? "",
+              res.data.loyaltyAccrual
+                ? {
+                    memberName: res.data.loyaltyAccrual.memberName,
+                    points: res.data.loyaltyAccrual.points,
+                  }
+                : null
+            )
+          );
         }
       } else {
         // Ghost-cart recovery: only the abandoned shared cart was cleared.
@@ -809,9 +831,21 @@ export function TablesManager() {
                 <div className="flex items-center justify-between text-muted-foreground">
                   <span>{t("tables.billSubtotal")}</span>
                   <span className="tabular-nums">
-                    {formatMoney(bill.totals.subtotal, bill.currency, lang)}
+                    {formatMoney(
+                      bill.totals.discount > 0 ? bill.totals.itemsSubtotal : bill.totals.subtotal,
+                      bill.currency,
+                      lang
+                    )}
                   </span>
                 </div>
+                {bill.totals.discount > 0 ? (
+                  <div className="flex items-center justify-between font-medium text-emerald-600 dark:text-emerald-400">
+                    <span>{t("tables.billLoyaltyDiscount")}</span>
+                    <span className="tabular-nums">
+                      −{formatMoney(bill.totals.discount, bill.currency, lang)}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between text-muted-foreground">
                   <span>{t("tables.billTax", { rate: bill.taxRate })}</span>
                   <span className="tabular-nums">
@@ -828,6 +862,12 @@ export function TablesManager() {
                 <p className="text-xs text-muted-foreground">
                   {t("tables.billItemsCount", { count: bill.totals.itemCount })}
                 </p>
+                {bill.loyaltyMember ? (
+                  <p className="flex items-center gap-1.5 rounded-lg bg-primary/5 px-2 py-1.5 text-xs font-medium text-primary">
+                    <Gift className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {t("tables.billLoyaltyMember", { name: bill.loyaltyMember.name })}
+                  </p>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap justify-end gap-2">

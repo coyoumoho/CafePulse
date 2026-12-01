@@ -12,10 +12,15 @@ import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
 
 // POST /api/auth/change-password — lets an authenticated user update their OWN
-// sign-in password. The current password must be verified first; on success
-// every refresh token for the account is revoked (immediate session
-// revocation on ALL other devices) and a fresh session (access + refresh
-// cookies) is issued to THIS device so the user stays signed in here.
+// sign-in password (the Settings "Account security" card for OWNER/MANAGER).
+// The current password must be verified first; on success:
+//   1. the new hash + sessionsRevokedAt epoch are persisted ATOMICALLY — every
+//      access token minted before the epoch is rejected by withAuth() on its
+//      very next request (immediate session revocation on ALL other devices)
+//   2. every refresh token is revoked with reason REVOKED_ALL (grace-proof:
+//      no 30s multi-tab window to silently wait out)
+//   3. THIS device receives a fresh token pair minted AFTER the epoch, so the
+//      admin stays signed in while every other device is signed out
 export const POST = withAuth({}, async (req: NextRequest, ctx) => {
   try {
     const body = (await req.json().catch(() => null)) as {
@@ -49,20 +54,28 @@ export const POST = withAuth({}, async (req: NextRequest, ctx) => {
       return jsonError("Your current password is incorrect.", 400);
     }
 
-    // 1. Persist the new password hash.
+    // 1. Persist the new password hash AND the session-revocation epoch in one
+    //    atomic write — the epoch kills every pre-existing access token on
+    //    every OTHER device immediately (checked by withAuth on each request).
     await db.user.update({
       where: { id: user.id },
-      data: { passwordHash: await hashPassword(newPassword) },
+      data: {
+        passwordHash: await hashPassword(newPassword),
+        sessionsRevokedAt: new Date(),
+      },
     });
 
-    // 2. Kill every session on every device (all refresh tokens revoked).
+    // 2. Kill every session on every device (all refresh tokens revoked —
+    //    REVOKED_ALL is grace-proof, so no other device can silently recover
+    //    through the multi-tab refresh window).
     await db.refreshToken.updateMany({
       where: { userId: user.id, revokedAt: null },
-      data: { revokedAt: new Date() },
+      data: { revokedAt: new Date(), revokedReason: "REVOKED_ALL" },
     });
 
-    // 3. Re-authenticate THIS device with a fresh token pair so the current
-    //    session survives while every other device is signed out.
+    // 3. Re-authenticate THIS device with a fresh token pair (minted AFTER the
+    //    revocation epoch) so the current session survives while every other
+    //    device is signed out.
     const accessToken = await signAccessToken(user);
     const refreshToken = await issueRefreshToken(user.id);
 
@@ -72,7 +85,8 @@ export const POST = withAuth({}, async (req: NextRequest, ctx) => {
       action: "PASSWORD_CHANGED",
       targetType: "user",
       targetName: user.email,
-      details: "Password updated by the account owner; sessions on other devices revoked.",
+      details:
+        "Password updated by the account owner; all sessions on other devices revoked immediately (access tokens dead on next request, refresh tokens grace-proof).",
     });
 
     const res = NextResponse.json({ ok: true });

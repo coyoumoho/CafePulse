@@ -9,7 +9,9 @@
 //   2. ACCOUNT STATE — the user row is re-loaded from the database on EVERY
 //      request. Deleted users get 401; deactivated users get 403
 //      ACCOUNT_DISABLED. Deactivating an account kills its API access
-//      instantly, even mid-session.
+//      instantly, even mid-session. Globally revoked sessions (password
+//      change / forced sign-out — User.sessionsRevokedAt epoch) get 401 on
+//      their very next request: immediate cross-device session revocation.
 //   3. ROLE ENFORCEMENT — the role is read from the FRESH database row, never
 //      from the JWT claims, so demotions/role changes take effect on the very
 //      next request. If the caller's role is not in the permission matrix
@@ -74,6 +76,7 @@ type DbUserWithTenant = {
   role: string;
   tenantId: string | null;
   isActive: boolean;
+  sessionsRevokedAt: Date | null;
   tenant: {
     id: string;
     name: string;
@@ -140,6 +143,28 @@ async function authenticate(
     return {
       ok: false,
       res: authzError(403, "ACCOUNT_DISABLED", "Your account has been deactivated. Contact your café owner."),
+    };
+  }
+
+  // Phase 9 — immediate global session revocation (Admin Account Security):
+  // a password change (or forced sign-out) stamps sessionsRevokedAt on the
+  // user row; any access token minted BEFORE that epoch is dead on its very
+  // next request, so every OTHER device is signed out immediately — not just
+  // when its 15-minute access token would have expired. The fresh token pair
+  // handed to the device that performed the change is minted AFTER the epoch
+  // and survives (2s tolerance absorbs the second-truncated JWT `iat`).
+  if (
+    user.sessionsRevokedAt &&
+    session.issuedAt !== null &&
+    session.issuedAt * 1000 < user.sessionsRevokedAt.getTime() - 2000
+  ) {
+    return {
+      ok: false,
+      res: authzError(
+        401,
+        "UNAUTHENTICATED",
+        "Your session was revoked. Please sign in again."
+      ),
     };
   }
 

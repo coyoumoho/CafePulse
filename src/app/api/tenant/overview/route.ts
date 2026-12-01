@@ -26,7 +26,7 @@ export const GET = withAuth(
           _count: true,
         }),
         db.menuItem.count({ where: { tenantId } }),
-        db.user.count({ where: { tenantId, isActive: true } }),
+        db.user.count({ where: { tenantId, isActive: true, role: { not: "CUSTOMER" } } }),
         db.order.findMany({
           where: { tenantId },
           orderBy: { createdAt: "desc" },

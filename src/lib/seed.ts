@@ -71,6 +71,10 @@ async function runSeed(): Promise<void> {
   // Phase 5 upgrade path — Waste Tracking history (scale/POS logs with real
   // recipe-standard analysis snapshots).
   await upgradeTenantsForPhase5();
+
+  // Phase 8 upgrade path — Digital Loyalty & Rewards starter catalog
+  // (+ demo members for the flagship demo café).
+  await upgradeTenantsForLoyalty();
 }
 
 /* ------------------------------ shared helpers ------------------------------ */
@@ -981,6 +985,213 @@ async function upgradeTenantsForPhase5(): Promise<void> {
   }
 }
 
+/* ------------------------------ Phase 8: loyalty seed ------------------------------ */
+
+/** Starter rewards catalog spec — created for every tenant (trilingual). */
+function starterRewardSpecs() {
+  return [
+    {
+      name: "5 off your order",
+      nameAr: "خصم 5 على طلبك",
+      nameFr: "5 de remise sur votre commande",
+      description: "Flat amount off your whole order",
+      descriptionAr: "خصم مبلغ ثابت على كامل طلبك",
+      descriptionFr: "Remise fixe sur toute votre commande",
+      type: "AMOUNT_OFF",
+      value: 5,
+      pointsCost: 80,
+      minSubtotal: 20,
+    },
+    {
+      name: "10% off your order",
+      nameAr: "خصم 10% على طلبك",
+      nameFr: "10% de remise sur votre commande",
+      description: "A tenth off, capped at 25",
+      descriptionAr: "خصم عُشر القيمة بحد أقصى 25",
+      descriptionFr: "Un dixième de remise, plafonnée à 25",
+      type: "PERCENT_DISCOUNT",
+      value: 10,
+      maxDiscountAmount: 25,
+      pointsCost: 150,
+      minSubtotal: 0,
+    },
+    {
+      name: "15% off your order",
+      nameAr: "خصم 15% على طلبك",
+      nameFr: "15% de remise sur votre commande",
+      description: "For regulars — a sixth off, capped at 40",
+      descriptionAr: "للزوار الدائمين — سُدس القيمة بحد أقصى 40",
+      descriptionFr: "Pour les habitués — un sixième de remise, plafonnée à 40",
+      type: "PERCENT_DISCOUNT",
+      value: 15,
+      maxDiscountAmount: 40,
+      pointsCost: 300,
+      minSubtotal: 50,
+    },
+  ];
+}
+
+/** Demo members + ledger history for the flagship demo café (exact tiers). */
+async function seedDemoLoyaltyMembers(tenantId: string): Promise<void> {
+  const pinHash = await hashPassword("1234");
+
+  // Ledger-invariant construction: balance == SUM(ledger points).
+  const demoMembers: {
+    name: string;
+    email: string;
+    accruals: number[];
+    redemption?: { rewardName: string; points: number; discount: number };
+    joinedDaysAgo: number;
+  }[] = [
+    {
+      name: "Ada N.",
+      email: "ada.member@brewhouse.demo",
+      accruals: [120, 95, 140, 80, 160, 255],
+      redemption: { rewardName: "10% off your order", points: 530, discount: 12.4 },
+      joinedDaysAgo: 22,
+    },
+    {
+      name: "Tunde A.",
+      email: "tunde.member@brewhouse.demo",
+      accruals: [180, 120],
+      redemption: { rewardName: "5 off your order", points: 255, discount: 5 },
+      joinedDaysAgo: 14,
+    },
+    {
+      name: "Zainab M.",
+      email: "zainab.member@brewhouse.demo",
+      accruals: [120],
+      joinedDaysAgo: 6,
+    },
+  ];
+
+  for (const spec of demoMembers) {
+    const lifetime = spec.accruals.reduce((s, n) => s + n, 0);
+    const spent = spec.redemption?.points ?? 0;
+    const balance = lifetime - spent;
+
+    const member = await db.user.create({
+      data: {
+        name: spec.name,
+        email: spec.email,
+        role: "CUSTOMER",
+        tenantId,
+        passwordHash: pinHash,
+        loyaltyPoints: balance,
+        loyaltyLifetimePoints: lifetime,
+        visitCount: spec.accruals.length,
+        createdAt: daysAgo(spec.joinedDaysAgo),
+      },
+    });
+
+    // Accrual ledger rows (oldest first) — one per settled visit.
+    for (let i = 0; i < spec.accruals.length; i++) {
+      await db.loyaltyTransaction.create({
+        data: {
+          tenantId,
+          userId: member.id,
+          kind: "ACCRUAL",
+          points: spec.accruals[i],
+          note: `Bill settled · Table ${1 + (i % 8)} · ${PAYMENT_METHOD_POOL[i % PAYMENT_METHOD_POOL.length].toLowerCase()}`,
+          createdAt: daysAgo(spec.joinedDaysAgo - i - 0.5),
+        },
+      });
+    }
+
+    // One redemption (the newest ledger entry).
+    if (spec.redemption) {
+      await db.loyaltyTransaction.create({
+        data: {
+          tenantId,
+          userId: member.id,
+          kind: "REDEMPTION",
+          points: -spec.redemption.points,
+          rewardName: spec.redemption.rewardName,
+          discountAmount: spec.redemption.discount,
+          note: `Redeemed on order · Table ${2}`,
+          createdAt: daysAgo(1),
+        },
+      });
+    }
+  }
+}
+
+/**
+ * Seeds the tenant's loyalty program: the trilingual starter rewards catalog
+ * (always) plus, for the flagship demo café, three demo members with a
+ * reconcilable ledger history. Idempotent per tenant via `loyaltySeeded`.
+ */
+async function seedLoyaltyProgram(tenantId: string, flagship: boolean): Promise<void> {
+  // FREE_ITEM reward: the tenant's cheapest menu item (a classic espresso).
+  const cheapest = await db.menuItem.findFirst({
+    where: { tenantId },
+    orderBy: [{ price: "asc" }, { name: "asc" }],
+  });
+
+  const specs = starterRewardSpecs();
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    await db.reward.create({
+      data: {
+        tenantId,
+        name: spec.name,
+        nameAr: spec.nameAr,
+        nameFr: spec.nameFr,
+        description: spec.description,
+        descriptionAr: spec.descriptionAr,
+        descriptionFr: spec.descriptionFr,
+        type: spec.type,
+        value: spec.value,
+        maxDiscountAmount: spec.type === "PERCENT_DISCOUNT" ? 25 + i * 10 : null,
+        pointsCost: spec.pointsCost,
+        minSubtotal: spec.minSubtotal,
+        isActive: true,
+      },
+    });
+  }
+
+  if (cheapest) {
+    await db.reward.create({
+      data: {
+        tenantId,
+        name: `Free ${cheapest.name}`,
+        nameAr: `${cheapest.nameAr ?? cheapest.name} مجانًا`,
+        nameFr: `${cheapest.nameFr ?? cheapest.name} offert`,
+        description: `Your favorite ${cheapest.name.toLowerCase()}, on the house`,
+        descriptionAr: `${cheapest.nameAr ?? cheapest.name} المفضل لديك، على حسابنا`,
+        descriptionFr: `Votre ${cheapest.nameFr ?? cheapest.name} préféré, offert`,
+        type: "FREE_ITEM",
+        value: 0,
+        menuItemId: cheapest.id,
+        pointsCost: 200,
+        minSubtotal: 15,
+        isActive: true,
+      },
+    });
+  }
+
+  if (flagship) {
+    await seedDemoLoyaltyMembers(tenantId);
+  }
+
+  await db.tenant.update({ where: { id: tenantId }, data: { loyaltySeeded: true } });
+}
+
+/** Phase 8 boot-time upgrade: seeds the loyalty program once per tenant. */
+async function upgradeTenantsForLoyalty(): Promise<void> {
+  // `loyaltySeeded` is a permanent, once-only marker: a workspace reset sets
+  // the flag too, so wiped members never silently reappear on the next boot.
+  const tenants = await db.tenant.findMany({
+    where: { loyaltySeeded: false },
+    select: { id: true, slug: true },
+  });
+  for (const tenant of tenants) {
+    const menuCount = await db.menuItem.count({ where: { tenantId: tenant.id } });
+    if (menuCount === 0) continue; // decision deferred until the menu exists
+    await seedLoyaltyProgram(tenant.id, tenant.slug === "brewhouse-coffee-lab");
+  }
+}
+
 /** Menu + tables + starter orders + starter inventory for a freshly registered café. */
 export async function seedTenantStarterData(tenantId: string): Promise<void> {
   const tenant = await db.tenant.findUnique({
@@ -1010,6 +1221,10 @@ export async function seedTenantStarterData(tenantId: string): Promise<void> {
   // Phase 4 — Smart Module starters: weather sensitivity, weather coverage,
   // and one starter dynamic pricing rule.
   await seedSmartModule(tenantId, false);
+  // Phase 8 — loyalty starter rewards catalog (members join via the QR menu).
+  if (!(await db.tenant.findUnique({ where: { id: tenantId }, select: { loyaltySeeded: true } }))?.loyaltySeeded) {
+    await seedLoyaltyProgram(tenantId, false);
+  }
 }
 
 /* ------------------------------ demo tenants ------------------------------ */

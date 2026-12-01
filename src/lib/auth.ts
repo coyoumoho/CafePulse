@@ -1,7 +1,11 @@
 // CafePulse authentication core:
 // - JWT access tokens (HTTP-only cookie, 15 min)
 // - Rotating refresh tokens (HTTP-only cookie scoped to /api/auth, 30 days, hashed in DB)
-// - Refresh reuse detection with a short multi-tab grace window
+// - Refresh reuse detection with a short multi-tab grace window (ROTATED only —
+//   global security revocations are grace-proof, see revokeAllUserTokens)
+// - Immediate global session revocation: User.sessionsRevokedAt marks the epoch
+//   after which pre-existing access tokens are rejected by withAuth() — a
+//   password change signs out every OTHER device on its very next request
 // - Password hashing via scrypt (node:crypto, no native deps)
 
 import { SignJWT, jwtVerify } from "jose";
@@ -47,6 +51,8 @@ interface JwtSessionUser {
   name: string;
   role: UserRole;
   tenantId: string | null;
+  /** When the token was minted (seconds since epoch); null on legacy tokens. */
+  issuedAt: number | null;
 }
 
 export async function signAccessToken(user: {
@@ -80,6 +86,10 @@ export async function verifyAccessToken(token: string): Promise<JwtSessionUser |
       name: String(payload.name ?? ""),
       role: payload.role as UserRole,
       tenantId: (payload.tenantId as string | null) ?? null,
+      // Phase 9 — mint time (seconds since epoch). withAuth() compares it
+      // against the user's sessionsRevokedAt epoch to revoke access tokens
+      // on other devices IMMEDIATELY after a password change.
+      issuedAt: typeof payload.iat === "number" ? payload.iat : null,
     };
   } catch {
     return null;
@@ -107,10 +117,13 @@ export async function issueRefreshToken(userId: string): Promise<string> {
 
 /**
  * Validates a refresh token and rotates it:
- * - unknown token            -> null
- * - expired                  -> null
- * - revoked beyond grace     -> reuse attack detected: revoke the whole family, null
- * - revoked within grace     -> multi-tab race: allow a fresh token to be issued
+ * - unknown token                      -> null
+ * - expired                             -> null
+ * - revoked by a global security sweep  -> null (no grace: password change /
+ *                                          forced sign-out must revoke every
+ *                                          OTHER device immediately)
+ * - ROTATED beyond grace                -> reuse attack: revoke the whole family, null
+ * - ROTATED within grace                -> multi-tab race: allow a fresh token
  */
 export async function rotateRefreshToken(raw: string): Promise<{ userId: string; newRaw: string } | null> {
   const tokenHash = sha256(raw);
@@ -120,12 +133,16 @@ export async function rotateRefreshToken(raw: string): Promise<{ userId: string;
   const now = Date.now();
 
   if (record.revokedAt) {
+    // Global security revocation (password change / staff force-sign-out):
+    // the session is dead on EVERY device — never re-issued, no grace window.
+    if (record.revokedReason === "REVOKED_ALL") return null;
+
     const sinceRevoke = now - record.revokedAt.getTime();
     if (sinceRevoke > REFRESH_GRACE_MS) {
       // Reuse of a long-revoked token: assume compromise, revoke every session for this user.
       await db.refreshToken.updateMany({
         where: { userId: record.userId, revokedAt: null },
-        data: { revokedAt: new Date(now) },
+        data: { revokedAt: new Date(now), revokedReason: "REVOKED_ALL" },
       });
       return null;
     }
@@ -135,23 +152,29 @@ export async function rotateRefreshToken(raw: string): Promise<{ userId: string;
   }
 
   if (!record.revokedAt) {
-    await db.refreshToken.update({ where: { id: record.id }, data: { revokedAt: new Date(now) } });
+    await db.refreshToken.update({
+      where: { id: record.id },
+      data: { revokedAt: new Date(now), revokedReason: "ROTATED" },
+    });
   }
   const newRaw = await issueRefreshToken(record.userId);
   return { userId: record.userId, newRaw };
 }
 
 export async function revokeRefreshToken(raw: string): Promise<void> {
+  // Single-token revoke on explicit logout — "ROTATED" keeps the benign
+  // multi-tab grace window (unchanged logout semantics).
   await db.refreshToken.updateMany({
     where: { tokenHash: sha256(raw), revokedAt: null },
-    data: { revokedAt: new Date() },
+    data: { revokedAt: new Date(), revokedReason: "ROTATED" },
   });
 }
 
+/** Global security revocation — kills every refresh token with NO grace window. */
 export async function revokeAllUserTokens(userId: string): Promise<void> {
   await db.refreshToken.updateMany({
     where: { userId, revokedAt: null },
-    data: { revokedAt: new Date() },
+    data: { revokedAt: new Date(), revokedReason: "REVOKED_ALL" },
   });
 }
 

@@ -16,6 +16,7 @@ type LabelKey =
   | "subtotal"
   | "tax"
   | "total"
+  | "rewardDiscount"
   | "paid"
   | "unpaid"
   | "thankYou"
@@ -30,6 +31,11 @@ const LABELS: Record<LabelKey, Record<Lang, string>> = {
   table: { ar: "طاولة", en: "Table", fr: "Table" },
   takeaway: { ar: "طلب خارجي", en: "Takeaway", fr: "À emporter" },
   subtotal: { ar: "المجموع الفرعي", en: "Subtotal", fr: "Sous-total" },
+  rewardDiscount: {
+    ar: "خصم مكافآت ({name})",
+    en: "Reward discount ({name})",
+    fr: "Remise fidélité ({name})",
+  },
   tax: { ar: "الضريبة", en: "Tax", fr: "TVA" },
   total: { ar: "الإجمالي", en: "Total", fr: "Total" },
   paid: { ar: "مدفوع", en: "PAID", fr: "PAYÉ" },
@@ -115,6 +121,17 @@ export function buildReceiptHtml(content: ReceiptContent, lang: Lang): string {
   const statusClass = content.status === "PAID" ? "paid" : "unpaid";
   const tableLabel = content.tableLabel ? ` (${esc(content.tableLabel)})` : "";
 
+  // Phase 8 — loyalty reward redemption line (present since Phase 8 receipts).
+  const loyaltyDiscountRow =
+    content.loyaltyDiscount && content.loyaltyDiscount > 0
+      ? `<div class="row discount"><span>${esc(
+          label("rewardDiscount", lang).replace(
+            /\s*\(\{name\}\)/,
+            content.loyaltyRewardName ? ` (${content.loyaltyRewardName})` : ""
+          )
+        )}</span><span>−${money(content.loyaltyDiscount)} ${esc(content.currency)}</span></div>`
+      : "";
+
   return `<!DOCTYPE html>
 <html lang="${lang}" dir="${dir}">
 <head>
@@ -172,6 +189,7 @@ export function buildReceiptHtml(content: ReceiptContent, lang: Lang): string {
   <hr>
   <div class="totals">
     <div class="row"><span>${label("subtotal", lang)}</span><span>${money(content.subtotal)} ${esc(content.currency)}</span></div>
+    ${loyaltyDiscountRow}
     <div class="row"><span>${label("tax", lang)} (${content.taxRate}%)</span><span>${money(content.taxAmount)} ${esc(content.currency)}</span></div>
     <div class="row grand"><span>${label("total", lang)}</span><span>${money(content.total)} ${esc(content.currency)}</span></div>
   </div>
@@ -234,6 +252,16 @@ const BILL_LABELS = {
   },
   tax: { ar: "الضريبة", en: "Tax", fr: "TVA" },
   total: { ar: "الإجمالي", en: "TOTAL", fr: "TOTAL" },
+  rewardDiscount: {
+    ar: "خصم مكافآت الولاء",
+    en: "Loyalty reward discount",
+    fr: "Remise fidélité",
+  },
+  loyaltyEarned: {
+    ar: "نقاط ولاء: +{points} لـ {name}",
+    en: "Loyalty: +{points} pts for {name}",
+    fr: "Fidélité : +{points} pts pour {name}",
+  },
   paid: { ar: "مدفوع", en: "PAID", fr: "PAYÉ" },
   unpaid: { ar: "غير مدفوع", en: "UNPAID", fr: "NON PAYÉ" },
   payment: { ar: "طريقة الدفع", en: "Payment", fr: "Paiement" },
@@ -267,11 +295,14 @@ function timeOnly(iso: string, lang: Lang): string {
  * live by the bill endpoint (real database data, never placeholders).
  * `tenantName` heads the receipt (the caller owns the tenant record).
  * When `paymentMethod` is set the receipt is stamped PAID with the method.
+ * When `loyalty` is provided (settlement prints), the receipt also shows the
+ * reward-discount line and the points the checked-in member just earned.
  */
 export function buildTableBillHtml(
   bill: TableBillDTO & { paymentMethod?: string },
   lang: Lang,
-  tenantName = ""
+  tenantName = "",
+  loyalty?: { memberName: string; points: number } | null
 ): string {
   const dir = lang === "ar" ? "rtl" : "ltr";
   const paid = Boolean(bill.paymentMethod);
@@ -324,6 +355,24 @@ export function buildTableBillHtml(
         paymentLabel(bill.paymentMethod!, lang)
       )}</span></div>`
     : "";
+
+  // Phase 8 — loyalty reward discount line (when any order redeemed points).
+  const discountRow =
+    bill.totals.discount > 0
+      ? `<div class="row payment"><span>${esc(billLabel("rewardDiscount", lang))}</span><span>−${money(
+          bill.totals.discount
+        )} ${esc(bill.currency)}</span></div>`
+      : "";
+
+  // Phase 8 — settlement accrual: the points the checked-in member just earned.
+  const loyaltyLine =
+    loyalty && loyalty.points > 0
+      ? `<div class="row payment">${esc(
+          billLabel("loyaltyEarned", lang)
+            .replace("{points}", String(loyalty.points))
+            .replace("{name}", loyalty.memberName)
+        )}</div>`
+      : "";
 
   return `<!DOCTYPE html>
 <html lang="${lang}" dir="${dir}">
@@ -390,10 +439,12 @@ export function buildTableBillHtml(
   ${cartNote}
   <hr>
   <div class="totals">
-    <div class="row"><span>${billLabel("subtotal", lang)}</span><span>${money(bill.totals.subtotal)} ${esc(bill.currency)}</span></div>
+    ${bill.totals.discount > 0 ? `<div class="row"><span>${billLabel("subtotal", lang)}</span><span>${money(bill.totals.itemsSubtotal)} ${esc(bill.currency)}</span></div>` : ""}
+    ${discountRow}
     <div class="row"><span>${billLabel("tax", lang)} (${bill.taxRate}%)</span><span>${money(bill.totals.taxAmount)} ${esc(bill.currency)}</span></div>
     <div class="row grand"><span>${billLabel("total", lang)}</span><span>${money(bill.totals.total)} ${esc(bill.currency)}</span></div>
     ${paymentLine}
+    ${loyaltyLine}
   </div>
   <div class="status ${statusClass}">${esc(status)}</div>
   <div class="footer">

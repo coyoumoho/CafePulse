@@ -175,6 +175,7 @@ export async function buildPublicMenuResponse(
   return {
     tenant: {
       name: table.tenant.name,
+      slug: table.tenant.slug,
       currency: table.tenant.currency,
       taxRate: table.tenant.taxRate,
       address: table.tenant.address,

@@ -15,10 +15,11 @@
 // still billed: the bill simply selects the table's UNPAID, non-cancelled
 // orders regardless of session.
 
-import type { CafeTable, CartLine, MenuItem, Order, TableSession, Tenant } from "@prisma/client";
+import type { CafeTable, CartLine, MenuItem, Order, TableSession, Tenant, User } from "@prisma/client";
 import { db } from "@/lib/db";
 import { parseOrderItems, round2, toOrderDTO } from "@/lib/dto";
 import { computeEffectivePrices, type EffectivePrice } from "@/lib/pricing";
+import { accrualPoints, tierFor } from "@/lib/loyalty";
 import type {
   BillOrderDTO,
   OrderDTO,
@@ -27,6 +28,21 @@ import type {
   TableBillDTO,
   TableBillSummary,
 } from "@/lib/types";
+
+/* ------------------------------ loyalty member lookups ------------------------------ */
+
+/** Minimal member summary embedded in session/bill payloads. */
+async function loyaltyMemberSummary(
+  userId: string | null
+): Promise<{ id: string; name: string; tier: string } | null> {
+  if (!userId) return null;
+  const member = await db.user.findUnique({
+    where: { id: userId },
+    select: { id: true, name: true, loyaltyLifetimePoints: true, role: true, isActive: true },
+  });
+  if (!member || member.role !== "CUSTOMER" || !member.isActive) return null;
+  return { id: member.id, name: member.name, tier: tierFor(member.loyaltyLifetimePoints).key };
+}
 
 /* ------------------------------ session lookup ------------------------------ */
 
@@ -139,7 +155,7 @@ export async function buildPublicSessionPayload(
   const session = await findOpenSession(table.id);
   if (!session) return { session: null, cart: [], orders: [] };
 
-  const [lines, orders, effective] = await Promise.all([
+  const [lines, orders, effective, loyaltyMember] = await Promise.all([
     loadCartLines(session.id),
     db.order.findMany({
       where: { sessionId: session.id, status: { not: "CANCELLED" } },
@@ -148,6 +164,7 @@ export async function buildPublicSessionPayload(
       include: { table: true, invoice: true },
     }),
     computeEffectivePrices(table.tenantId),
+    loyaltyMemberSummary(session.loyaltyUserId),
   ]);
 
   const orderDTOs: OrderDTO[] = orders.map((o) =>
@@ -159,7 +176,11 @@ export async function buildPublicSessionPayload(
   );
 
   return {
-    session: { id: session.id, openedAt: session.openedAt.toISOString() },
+    session: {
+      id: session.id,
+      openedAt: session.openedAt.toISOString(),
+      loyaltyMember,
+    },
     cart: lines.map((line) => toPublicCartLine(line, effective)),
     orders: orderDTOs,
   };
@@ -171,19 +192,31 @@ export async function buildPublicSessionPayload(
 interface OrderRowForBill {
   itemsJson: string;
   total: number;
+  /** Phase 8 — loyalty reward discount captured at checkout (pre-tax). */
+  loyaltyDiscount?: number | null;
+  loyaltyRewardName?: string | null;
 }
 
 /**
- * Real-time subtotal of one order from its DB row: parses the immutable
- * item snapshot fresh. Falls back to the stored total (tax-inclusive
- * back-out) only when the snapshot is corrupt/empty.
+ * Real-time taxable subtotal of one order from its DB row: the itemized sum
+ * MINUS the loyalty reward discount. Falls back to the stored total
+ * (tax-inclusive back-out, discount-aware) only when the snapshot is
+ * corrupt/empty.
  */
 export function orderSubtotalFromRow(order: OrderRowForBill, taxRate: number): number {
+  const discount = Math.max(0, order.loyaltyDiscount ?? 0);
   const items = parseOrderItems(order.itemsJson);
   if (items.length > 0) {
-    return round2(items.reduce((sum, i) => sum + i.qty * i.price, 0));
+    const itemsSum = round2(items.reduce((sum, i) => sum + i.qty * i.price, 0));
+    return round2(Math.max(0, itemsSum - discount));
   }
-  return round2(order.total / (1 + taxRate / 100));
+  return round2(Math.max(0, order.total / (1 + taxRate / 100) - discount));
+}
+
+/** Itemized (pre-discount) sum of an order's snapshot lines. */
+function orderItemsSubtotal(order: OrderRowForBill): number {
+  const items = parseOrderItems(order.itemsJson);
+  return round2(items.reduce((sum, i) => sum + i.qty * i.price, 0));
 }
 
 /** Orders that make up a table's running bill: unpaid and not cancelled. */
@@ -196,7 +229,9 @@ export function billableOrdersWhere(tableId: string) {
 }
 
 function toBillOrder(order: Order, taxRate: number): BillOrderDTO {
-  const subtotal = orderSubtotalFromRow(order, taxRate);
+  const loyaltyDiscount = round2(Math.max(0, order.loyaltyDiscount ?? 0));
+  const itemsSubtotal = orderItemsSubtotal(order);
+  const subtotal = round2(Math.max(0, itemsSubtotal - loyaltyDiscount));
   return {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -204,6 +239,8 @@ function toBillOrder(order: Order, taxRate: number): BillOrderDTO {
     status: order.status as BillOrderDTO["status"],
     paymentStatus: order.paymentStatus as BillOrderDTO["paymentStatus"],
     items: parseOrderItems(order.itemsJson),
+    loyaltyDiscount,
+    loyaltyRewardName: order.loyaltyRewardName ?? null,
     subtotal,
     total: round2(subtotal * (1 + taxRate / 100)),
   };
@@ -245,8 +282,11 @@ export async function buildTableBill(
   const cartLines = session ? await loadCartLines(session.id) : [];
   const effective = await computeEffectivePrices(tenantId);
   const cart = cartLines.map((line) => toPublicCartLine(line, effective));
+  const loyaltyMember = await loyaltyMemberSummary(session?.loyaltyUserId ?? null);
 
-  const subtotal = round2(billOrders.reduce((sum, o) => sum + o.subtotal, 0));
+  const itemsSubtotal = round2(orders.reduce((sum, o) => sum + orderItemsSubtotal(o), 0));
+  const discount = round2(billOrders.reduce((sum, o) => sum + o.loyaltyDiscount, 0));
+  const subtotal = round2(Math.max(0, itemsSubtotal - discount));
   const taxAmount = round2((subtotal * taxRate) / 100);
   const itemCount = billOrders.reduce(
     (sum, o) => sum + o.items.reduce((n, i) => n + i.qty, 0),
@@ -263,11 +303,14 @@ export async function buildTableBill(
     currency: table.tenant.currency,
     taxRate,
     totals: {
+      itemsSubtotal,
+      discount,
       subtotal,
       taxAmount,
       total: round2(subtotal + taxAmount),
       itemCount,
     },
+    loyaltyMember,
     generatedAt: new Date().toISOString(),
   };
 }
@@ -292,7 +335,7 @@ export async function summarizeTableBills(
     }),
     db.order.findMany({
       where: { tenantId, tableId: { not: null }, paymentStatus: "UNPAID", status: { not: "CANCELLED" } },
-      select: { tableId: true, itemsJson: true, total: true },
+      select: { tableId: true, itemsJson: true, total: true, loyaltyDiscount: true },
     }),
     db.tenant.findUnique({ where: { id: tenantId }, select: { taxRate: true } }),
   ]);
@@ -342,7 +385,14 @@ export async function summarizeTableBills(
 /* ------------------------------ settlement ------------------------------ */
 
 export type SettleTableOutcome =
-  | { ok: true; settledOrders: number; closedAt: Date; bill: TableBillDTO }
+  | {
+      ok: true;
+      settledOrders: number;
+      closedAt: Date;
+      bill: TableBillDTO;
+      /** Phase 8 — points accrued at settlement (member checked in). */
+      loyaltyAccrual: { memberId: string; memberName: string; points: number; tier: string } | null;
+    }
   | { ok: false; status: 404 | 400 };
 
 /**
@@ -373,6 +423,11 @@ export async function closeSessionIfDrained(tableId: string): Promise<void> {
  * cart clears. Returns the bill EXACTLY as it was settled so the caller can
  * print the PAID receipt from real data.
  *
+ * Phase 8 — LOYALTY ACCRUAL: when a loyalty member is checked in on the
+ * sitting, points for the settled bill total accrue to that member INSIDE
+ * the same transaction (balance + lifetime + visitCount + ledger row), so
+ * the points engine is atomic with the payment it rewards.
+ *
  * A sitting with ZERO unpaid orders is still settleable — it simply closes
  * the sitting and clears any abandoned shared cart (ghost-cart recovery).
  * The whole operation runs under the per-session lock, so it can never
@@ -393,6 +448,23 @@ export async function settleTableBill(
 
     const now = new Date();
     const orderIds = bill.orders.map((o) => o.id);
+
+    // Phase 8 — the checked-in member (revalidated against the fresh DB row
+    // inside the transaction; role/active state is never trusted from the
+    // pre-transaction bill computation).
+    const memberId = session?.loyaltyUserId ?? null;
+    let member: User | null = null;
+    if (memberId) {
+      const candidate = await db.user.findUnique({ where: { id: memberId } });
+      if (candidate && candidate.role === "CUSTOMER" && candidate.isActive && candidate.tenantId === tenantId) {
+        member = candidate;
+      }
+    }
+    const multiplier = member ? tierFor(member.loyaltyLifetimePoints).multiplier : 1;
+    const pointsPerUnit = bill.totals.total > 0
+      ? (await db.tenant.findUnique({ where: { id: tenantId }, select: { loyaltyPointsPerUnit: true } }))?.loyaltyPointsPerUnit ?? 1
+      : 0;
+    const points = member ? accrualPoints(bill.totals.total, pointsPerUnit, multiplier) : 0;
 
     await db.$transaction(async (tx) => {
       if (orderIds.length > 0) {
@@ -417,9 +489,39 @@ export async function settleTableBill(
         });
         await tx.cartLine.deleteMany({ where: { sessionId: bill.session.id } });
       }
+
+      // Phase 8 — atomic accrual: balance, lifetime, visit frequency AND the
+      // ledger row move together with the payment flip.
+      if (member && points > 0) {
+        await tx.user.update({
+          where: { id: member.id },
+          data: {
+            loyaltyPoints: { increment: points },
+            loyaltyLifetimePoints: { increment: points },
+            visitCount: { increment: 1 },
+          },
+        });
+        await tx.loyaltyTransaction.create({
+          data: {
+            tenantId,
+            userId: member.id,
+            kind: "ACCRUAL",
+            points,
+            note: `Bill settled · Table ${bill.table.number} · ${paymentMethod.toLowerCase()}`,
+          },
+        });
+      }
     });
 
-    return { ok: true, settledOrders: bill.orders.length, closedAt: now, bill };
+    return {
+      ok: true,
+      settledOrders: bill.orders.length,
+      closedAt: now,
+      bill,
+      loyaltyAccrual: member && points > 0
+        ? { memberId: member.id, memberName: member.name, points, tier: tierFor(member.loyaltyLifetimePoints).key }
+        : null,
+    };
   };
 
   return session ? withSessionLock(session.id, run) : run();

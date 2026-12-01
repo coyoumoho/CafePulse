@@ -111,6 +111,15 @@ function destructiveWipe(tenantId: string, mode: ResetMode): PrismaPromise<unkno
         data: { stockCount: 0 },
       })
     );
+    // Phase 8 — loyalty: keep the program + member accounts, but reset the
+    // ledger and balances to zero so SUM(ledger) == balance stays true after
+    // the order history is wiped.
+    ops.push(
+      db.user.updateMany({
+        where: { tenantId, role: "CUSTOMER" },
+        data: { loyaltyPoints: 0, loyaltyLifetimePoints: 0, visitCount: 0 },
+      })
+    );
   } else {
     ops.push(
       db.recipeItem.deleteMany({
@@ -121,14 +130,33 @@ function destructiveWipe(tenantId: string, mode: ResetMode): PrismaPromise<unkno
       db.weatherDay.deleteMany({ where: { tenantId } }),
       db.menuItem.deleteMany({ where: { tenantId } }),
       db.category.deleteMany({ where: { tenantId } }),
-      db.ingredient.deleteMany({ where: { tenantId } })
+      db.ingredient.deleteMany({ where: { tenantId } }),
+      // Phase 8 — loyalty: the full demo reload wipes the member accounts and
+      // the rewards catalog; the loyalty seed re-creates the starter catalog
+      // (loyaltySeeded flag below re-arms it).
+      db.reward.deleteMany({ where: { tenantId } }),
+      db.user.deleteMany({ where: { tenantId, role: "CUSTOMER" } })
     );
   }
+
+  // Phase 8 — the loyalty ledger is always operational data (it pairs with
+  // the wiped order history).
+  ops.push(db.loyaltyTransaction.deleteMany({ where: { tenantId } }));
 
   // Permanent marker: this workspace has been reset by its owner — the
   // boot-time self-healing seeders must never re-create demo waste history
   // for it afterwards, or the wipe would silently undo itself on restart.
-  ops.push(db.tenant.update({ where: { id: tenantId }, data: { wasteHistorySeeded: true } }));
+  ops.push(
+    db.tenant.update({
+      where: { id: tenantId },
+      data: {
+        wasteHistorySeeded: true,
+        // RELOAD_DEMO re-arms the loyalty seed (starter rewards); CLEAN_SLATE
+        // keeps the rewards catalog the owner configured.
+        loyaltySeeded: mode === "RELOAD_DEMO" ? false : true,
+      },
+    })
+  );
 
   return ops;
 }

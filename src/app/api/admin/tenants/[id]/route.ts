@@ -12,7 +12,9 @@ export const GET = withAuth<{ id: string }>({ permission: "admin:read" }, async 
   if (!tenant) return jsonError("Tenant not found.", 404);
 
   const [users, owner, orderAgg, menuCount, recentOrders] = await Promise.all([
-    db.user.findMany({ where: { tenantId: id }, orderBy: { createdAt: "asc" } }),
+    // Phase 8 — loyalty member accounts (role CUSTOMER) are tenant program
+    // data, not workspace staff: excluded from the platform user listing.
+    db.user.findMany({ where: { tenantId: id, role: { not: "CUSTOMER" } }, orderBy: { createdAt: "asc" } }),
     db.user.findFirst({ where: { tenantId: id, role: "OWNER" } }),
     db.order.aggregate({ where: { tenantId: id, status: { not: "CANCELLED" } }, _count: true, _sum: { total: true } }),
     db.menuItem.count({ where: { tenantId: id } }),

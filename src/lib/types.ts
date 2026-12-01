@@ -1,6 +1,6 @@
 // CafePulse shared domain types (used by both API routes and client components)
 
-export type UserRole = "SUPER_ADMIN" | "OWNER" | "MANAGER" | "STAFF";
+export type UserRole = "SUPER_ADMIN" | "OWNER" | "MANAGER" | "STAFF" | "CUSTOMER";
 export type TenantStatus = "TRIAL" | "ACTIVE" | "SUSPENDED";
 export type Plan = "FREE" | "PRO" | "ENTERPRISE";
 export type OrderStatus = "PENDING" | "PREPARING" | "READY" | "COMPLETED" | "CANCELLED";
@@ -163,7 +163,12 @@ export interface PublicCartLine {
 /** Session payload returned by every /api/public/session call. */
 export interface PublicSessionResponse {
   /** The table's OPEN sitting — null until the first cart item / order. */
-  session: { id: string; openedAt: string } | null;
+  session: {
+    id: string;
+    openedAt: string;
+    /** Phase 8 — checked-in loyalty member earning this sitting's points. */
+    loyaltyMember: { id: string; name: string; tier: string } | null;
+  } | null;
   cart: PublicCartLine[];
   /** All non-cancelled orders of this sitting, newest first. */
   orders: OrderDTO[];
@@ -191,6 +196,9 @@ export interface BillOrderDTO {
   items: OrderItemSnapshot[];
   subtotal: number;
   total: number;
+  /** Phase 8 — loyalty reward redemption captured on this order. */
+  loyaltyDiscount: number;
+  loyaltyRewardName: string | null;
 }
 
 /** Real-time itemized table bill (GET /api/tenant/tables/[id]/bill). */
@@ -203,7 +211,19 @@ export interface TableBillDTO {
   orders: BillOrderDTO[];
   currency: string;
   taxRate: number;
-  totals: { subtotal: number; taxAmount: number; total: number; itemCount: number };
+  totals: {
+    /** Itemized subtotal BEFORE loyalty discounts (sum of item lines). */
+    itemsSubtotal: number;
+    /** Sum of loyalty reward discounts across the bill's orders. */
+    discount: number;
+    /** Taxable subtotal: itemsSubtotal − discount. */
+    subtotal: number;
+    taxAmount: number;
+    total: number;
+    itemCount: number;
+  };
+  /** Phase 8 — the loyalty member checked in at this table (accrues at settle). */
+  loyaltyMember: { id: string; name: string; tier: string } | null;
   generatedAt: string;
 }
 
@@ -213,6 +233,8 @@ export interface SettleTableResult {
   settledOrders: number;
   paymentMethod: string;
   closedAt: string;
+  /** Phase 8 — points accrued at settlement (when a member was checked in). */
+  loyaltyAccrual: { memberName: string; points: number; tier: string } | null;
   /** The bill exactly as it was settled (for the PAID receipt print). */
   bill: TableBillDTO & { paymentMethod: string };
 }
@@ -236,6 +258,10 @@ export interface ReceiptContent {
   total: number;
   status: PaymentStatus;
   createdAt: string;
+  /** Phase 8 — loyalty reward redemption captured on this order (optional —
+   *  present on receipts issued since Phase 8 when a reward was redeemed). */
+  loyaltyDiscount?: number;
+  loyaltyRewardName?: string | null;
 }
 
 export interface InvoiceDTO {
@@ -287,6 +313,8 @@ export interface PublicCategory {
 export interface PublicMenuResponse {
   tenant: {
     name: string;
+    /** Tenant slug — the loyalty wallet + public APIs key off it (Phase 8). */
+    slug: string;
     currency: string;
     taxRate: number;
     address: string | null;
@@ -319,6 +347,10 @@ export interface PlaceOrderPayload {
   checkout?: boolean;
   items?: { menuItemId: string; quantity: number; notes?: string }[];
   customerName?: string;
+  /** Phase 8 — loyalty member token (from the QR-menu loyalty sign-in). */
+  loyaltyToken?: string;
+  /** Phase 8 — reward to redeem against this order at checkout. */
+  rewardId?: string;
 }
 
 /* ------------------------------ tenant settings ------------------------------ */
@@ -1116,4 +1148,98 @@ export interface NotificationsResponse {
   notifications: NotificationDTO[];
   unread: number;
   soundMuted: boolean;
+}
+
+/* ------------------------------ Phase 8: Digital Loyalty & Rewards ------------------------------ */
+
+export type LoyaltyTierKey = "BRONZE" | "SILVER" | "GOLD" | "PLATINUM";
+export type RewardTypeKey = "PERCENT_DISCOUNT" | "AMOUNT_OFF" | "FREE_ITEM";
+
+/** One reward in the tenant's catalog (staff CRUD + customer catalog views). */
+export interface RewardDTO {
+  id: string;
+  name: string;
+  nameAr: string | null;
+  nameFr: string | null;
+  description: string | null;
+  descriptionAr: string | null;
+  descriptionFr: string | null;
+  type: RewardTypeKey;
+  /** % for PERCENT_DISCOUNT (1–90) | amount for AMOUNT_OFF (> 0) | 0 for FREE_ITEM. */
+  value: number;
+  /** PERCENT_DISCOUNT cap in tenant currency (null = uncapped). */
+  maxDiscountAmount: number | null;
+  /** FREE_ITEM: the granted menu item. */
+  menuItemId: string | null;
+  menuItemName: string | null;
+  menuItemNameAr: string | null;
+  menuItemNameFr: string | null;
+  pointsCost: number;
+  minSubtotal: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+/** A registered loyalty member (role CUSTOMER) with gamification state. */
+export interface LoyaltyMemberDTO {
+  id: string;
+  name: string;
+  email: string;
+  points: number;
+  lifetimePoints: number;
+  tier: LoyaltyTierKey;
+  /** Accrual speed bonus of the current tier (1, 1.1, 1.25, 1.5). */
+  tierMultiplier: number;
+  nextTier: LoyaltyTierKey | null;
+  nextTierThreshold: number | null;
+  pointsToNextTier: number;
+  visitCount: number;
+  joinedAt: string;
+}
+
+/** One ledger entry: accrual (+), redemption (−) or staff adjustment (±). */
+export interface LoyaltyTransactionDTO {
+  id: string;
+  kind: "ACCRUAL" | "REDEMPTION" | "ADJUSTMENT";
+  /** Signed points: + earned, − spent, ± adjusted. */
+  points: number;
+  orderNumber: number | null;
+  rewardId: string | null;
+  rewardName: string | null;
+  discountAmount: number;
+  clamped: boolean;
+  note: string | null;
+  createdAt: string;
+  /** Present on staff-side listings (null on member-facing payloads). */
+  memberName: string | null;
+  memberEmail: string | null;
+}
+
+/** GET /api/public/loyalty/profile — the member's wallet payload. */
+export interface LoyaltyProfileResponse {
+  profile: LoyaltyMemberDTO;
+  rewards: RewardDTO[];
+  transactions: LoyaltyTransactionDTO[];
+  affordableRewardIds: string[];
+}
+
+/** Aggregated loyalty payload for the staff dashboard view. */
+export interface LoyaltyOverviewResponse {
+  settings: {
+    pointsPerUnit: number;
+    marginFloorPct: number;
+  };
+  stats: {
+    memberCount: number;
+    activeRewards: number;
+    pointsIssued: number; // SUM(+ACCRUAL) + SUM(+ADJUSTMENT)
+    pointsRedeemed: number; // SUM(−REDEMPTION) magnitude
+    pointsOutstanding: number; // balances sum (issued − redeemed)
+    discountTotal: number; // currency value of redeemed discounts
+    accrualCount: number;
+    redemptionCount: number;
+  };
+  rewards: RewardDTO[];
+  members: LoyaltyMemberDTO[];
+  transactions: LoyaltyTransactionDTO[];
 }

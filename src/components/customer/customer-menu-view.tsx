@@ -16,6 +16,7 @@ import {
   Check,
   ChefHat,
   Coffee,
+  Gift,
   Loader2,
   MapPin,
   Minus,
@@ -45,6 +46,13 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { LanguageSwitcher } from "@/components/shared/language-switcher";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
+import {
+  LoyaltyPanel,
+  RewardPicker,
+  previewRewardDiscount,
+  rewardSelectable,
+  useLoyalty,
+} from "@/components/customer/loyalty-panel";
 import { useI18n } from "@/lib/i18n";
 import { formatMoney, formatNumber, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -120,6 +128,16 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
 
   const [activeCat, setActiveCat] = useState<string | null>(null);
   const chipRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  /* -- loyalty wallet (Phase 8): member session + checkout redemption -- */
+  const [loyaltyOpen, setLoyaltyOpen] = useState(false);
+  const [selectedRewardId, setSelectedRewardId] = useState<string | null>(null);
+  const [loyaltyRefreshTick, setLoyaltyRefreshTick] = useState(0);
+  const loyalty = useLoyalty({
+    slug: menu?.tenant.slug,
+    tableRef,
+    refreshToken: loyaltyRefreshTick,
+  });
 
   /* -- load the public menu -- */
   useEffect(() => {
@@ -204,9 +222,34 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
   const sessionOrders = sessionData?.orders ?? [];
   const count = cart.reduce((sum, line) => sum + line.qty, 0);
   const subtotal = round2(cart.reduce((sum, line) => sum + line.price * line.qty, 0));
-  const taxAmount = round2((subtotal * taxRate) / 100);
-  const total = round2(subtotal + taxAmount);
   const hasActiveOrders = sessionOrders.some((o) => ACTIVE_STATUSES.includes(o.status));
+
+  /* -- loyalty (Phase 8): the checked-in member + checkout redemption preview -- */
+
+  const loyaltyMember = sessionData?.session?.loyaltyMember ?? null;
+  const cartLinesForReward = cart.map((l) => ({ menuItemId: l.menuItemId, price: l.price, qty: l.qty }));
+  const selectedReward = selectedRewardId
+    ? (loyalty.rewards.find((r) => r.id === selectedRewardId) ?? null)
+    : null;
+  const rewardDiscount = selectedReward
+    ? round2(previewRewardDiscount(selectedReward, cartLinesForReward))
+    : 0;
+  const rewardSubtotal = round2(Math.max(0, subtotal - rewardDiscount));
+  const taxAmount = round2((rewardSubtotal * taxRate) / 100);
+  const total = round2(rewardSubtotal + taxAmount);
+
+  // Drop a selected reward the moment the cart no longer supports it.
+  useEffect(() => {
+    if (!selectedRewardId || !loyalty.profile) return;
+    const reward = loyalty.rewards.find((r) => r.id === selectedRewardId);
+    if (!reward) {
+      setSelectedRewardId(null);
+      return;
+    }
+    if (!rewardSelectable(reward, loyalty.profile.points, cartLinesForReward).ok) {
+      setSelectedRewardId(null);
+    }
+  }, [selectedRewardId, cart, loyalty.profile?.points, loyalty.rewards]);
 
   /* -- cart mutations (optimistic UI, DB reconciled) -- */
 
@@ -345,7 +388,14 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
       const res = await fetch("/api/public/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...tableRef, checkout: true }),
+        body: JSON.stringify({
+          ...tableRef,
+          checkout: true,
+          // Phase 8 — loyalty redemption at checkout (member token + reward).
+          ...(loyalty.token && selectedRewardId
+            ? { loyaltyToken: loyalty.token, rewardId: selectedRewardId }
+            : {}),
+        }),
       });
       if (res.status === 409) {
         const data = (await res.json().catch(() => null)) as { soldOut?: string[] } | null;
@@ -363,16 +413,41 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
         toast.error(t("customer.rateLimited"));
         return;
       }
+      if (res.status === 400) {
+        // Phase 8 — redemption rejections (balance / guardrail / missing item).
+        const data = (await res.json().catch(() => null)) as
+          | { error?: string; code?: string }
+          | null;
+        toast.error(data?.error ?? t("customer.orderFailed"));
+        setSelectedRewardId(null);
+        setLoyaltyRefreshTick((n) => n + 1);
+        await refreshSession();
+        return;
+      }
       if (!res.ok) {
         toast.error(t("customer.orderFailed"));
         await refreshSession();
         return;
       }
-      const data = (await res.json()) as { order: OrderDTO };
+      const data = (await res.json()) as {
+        order: OrderDTO;
+        loyalty?: { rewardName: string; pointsSpent: number; discount: number };
+      };
       setJustPlaced(data.order);
       setCartOpen(false);
       setView("orders");
       window.scrollTo({ top: 0, behavior: "smooth" });
+      // Phase 8 — confirm the redemption + refresh the wallet balance.
+      if (data.loyalty) {
+        toast.success(
+          t("cloy.redeemedToast", {
+            points: data.loyalty.pointsSpent,
+            name: data.loyalty.rewardName,
+          })
+        );
+        setSelectedRewardId(null);
+        setLoyaltyRefreshTick((n) => n + 1);
+      }
       await refreshSession();
     } catch {
       toast.error(t("customer.orderFailed"));
@@ -546,6 +621,21 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              {/* Phase 8 — loyalty wallet (join / sign in / balance) */}
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() => setLoyaltyOpen(true)}
+                aria-label={t("cloy.openAria")}
+                className="relative"
+              >
+                <Gift className="h-4.5 w-4.5" aria-hidden="true" />
+                {loyalty.profile ? (
+                  <span className="absolute -right-1 -top-1 rounded-full bg-primary px-1.5 py-px text-[10px] font-bold tabular-nums text-primary-foreground">
+                    {loyalty.profile.points}
+                  </span>
+                ) : null}
+              </Button>
               <LanguageSwitcher buttonVariant="outline" />
               <ThemeToggle variant="outline" />
             </div>
@@ -875,6 +965,55 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
               </div>
 
               <div className="space-y-4 border-t bg-card/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                {/* Phase 8 — who is earning this table's points */}
+                {loyaltyMember ? (
+                  <div
+                    className={cn(
+                      "flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold",
+                      loyaltyMember.id === loyalty.profile?.id
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                        : "bg-muted/50 text-muted-foreground"
+                    )}
+                  >
+                    <Gift className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {loyaltyMember.id === loyalty.profile?.id
+                      ? t("cloy.earningHere")
+                      : t("cloy.otherEarning", { name: loyaltyMember.name })}
+                  </div>
+                ) : loyalty.profile ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await loyalty.checkIn();
+                      if (ok) await refreshSession();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
+                  >
+                    <Gift className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {loyalty.checkingIn ? t("common.loading") : t("cloy.checkInCta")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLoyaltyOpen(true)}
+                    className="flex w-full items-center gap-2 rounded-xl border border-dashed border-primary/40 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/5"
+                  >
+                    <Gift className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {t("cloy.joinBannerCta")}
+                  </button>
+                )}
+
+                {/* Phase 8 — checkout-time reward redemption */}
+                {loyalty.profile ? (
+                  <RewardPicker
+                    loyalty={loyalty}
+                    cartLines={cartLinesForReward}
+                    currency={currency}
+                    selectedRewardId={selectedRewardId}
+                    onSelect={setSelectedRewardId}
+                  />
+                ) : null}
+
                 <div className="space-y-1.5 text-sm">
                   <div className="flex items-center justify-between text-muted-foreground">
                     <span>{t("customer.subtotal")}</span>
@@ -882,6 +1021,16 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
                       {formatMoney(subtotal, currency, lang)}
                     </span>
                   </div>
+                  {rewardDiscount > 0 && selectedReward ? (
+                    <div className="flex items-center justify-between font-semibold text-emerald-600 dark:text-emerald-400">
+                      <span className="truncate">
+                        {t("cloy.rewardLine", { name: pick(selectedReward, "name") })}
+                      </span>
+                      <span className="shrink-0 tabular-nums">
+                        −{formatMoney(rewardDiscount, currency, lang)}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex items-center justify-between text-muted-foreground">
                     <span>{t("customer.tax", { rate: taxRate })}</span>
                     <span className="tabular-nums">
@@ -916,6 +1065,30 @@ export function CustomerMenuView({ cafe, table, token }: CustomerMenuViewProps) 
               </div>
             </>
           )}
+        </SheetContent>
+      </Sheet>
+
+      {/* ── Loyalty wallet sheet (Phase 8) ─────────────────────────────── */}
+      <Sheet open={loyaltyOpen} onOpenChange={setLoyaltyOpen}>
+        <SheetContent
+          side={isRTL ? "left" : "right"}
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-md"
+        >
+          <SheetHeader className="border-b bg-card/60 px-5 py-4">
+            <SheetTitle className="flex items-center gap-2 text-lg">
+              <Gift className="h-5 w-5 text-primary" aria-hidden="true" />
+              {t("cloy.title")}
+            </SheetTitle>
+            <SheetDescription>{t("cloy.subtitle")}</SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1">
+            <LoyaltyPanel
+              loyalty={loyalty}
+              currency={currency}
+              checkedInMember={loyaltyMember}
+              onCheckInChanged={() => void refreshSession()}
+            />
+          </div>
         </SheetContent>
       </Sheet>
     </div>

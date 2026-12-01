@@ -16,7 +16,13 @@ export const GET = withAuth({ permission: "admin:read" }, async (req) => {
 
     const [owners, userCounts, orderAggs] = await Promise.all([
       db.user.findMany({ where: { role: "OWNER" }, select: { tenantId: true, name: true, email: true } }),
-      db.user.groupBy({ by: ["tenantId"], _count: true, where: { tenantId: { not: null } } }),
+      // Phase 8 — loyalty members (role CUSTOMER) are program data, not
+      // workspace accounts: excluded from the platform's user counts.
+      db.user.groupBy({
+        by: ["tenantId"],
+        _count: true,
+        where: { tenantId: { not: null }, role: { not: "CUSTOMER" } },
+      }),
       db.order.groupBy({
         by: ["tenantId"],
         _count: true,
