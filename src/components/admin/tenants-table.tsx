@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Ban, CheckCircle2, Copy, Eye, Loader2, Plus, RotateCcw, Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Ban, CheckCircle2, Copy, Eye, Loader2, Plus, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -36,7 +36,7 @@ import { apiGet, apiPatch, apiPost } from "@/lib/api";
 import { useApiData } from "@/lib/use-api-data";
 import { useI18n } from "@/lib/i18n";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
-import { PLANS, type AdminTenantDetail, type AdminTenantRow, type Plan } from "@/lib/types";
+import { PLANS, type AdminTenantDetail, type AdminTenantRow, type Plan, type TenantStatus } from "@/lib/types";
 
 const PLAN_LABEL_KEYS: Record<Plan, string> = {
   FREE: "status.plan.free",
@@ -44,15 +44,33 @@ const PLAN_LABEL_KEYS: Record<Plan, string> = {
   ENTERPRISE: "status.plan.enterprise",
 };
 
+const STATUS_FILTER_OPTIONS: (TenantStatus | "ALL")[] = [
+  "ALL",
+  "PENDING_VERIFICATION",
+  "TRIAL",
+  "ACTIVE",
+  "SUSPENDED",
+];
+
+const STATUS_FILTER_KEYS: Record<TenantStatus | "ALL", string> = {
+  ALL: "tenants.filterAll",
+  PENDING_VERIFICATION: "status.tenant.pendingVerification",
+  TRIAL: "status.tenant.trial",
+  ACTIVE: "status.tenant.active",
+  SUSPENDED: "status.tenant.suspended",
+};
+
 export function TenantsTable() {
   const { t, lang } = useI18n();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<TenantStatus | "ALL">("ALL");
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [detail, setDetail] = useState<AdminTenantDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [suspendTarget, setSuspendTarget] = useState<AdminTenantRow | null>(null);
+  const [activateTarget, setActivateTarget] = useState<AdminTenantRow | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createResult, setCreateResult] = useState<{ tenant: AdminTenantRow["name"]; ownerEmail: string; tempPassword: string } | null>(null);
 
@@ -67,7 +85,21 @@ export function TenantsTable() {
     debouncedQuery ? `/api/admin/tenants?q=${encodeURIComponent(debouncedQuery)}` : "/api/admin/tenants",
     t("tenants.loadError")
   );
-  const rows = data?.tenants ?? [];
+  const allRows = data?.tenants ?? [];
+  const pendingCount = useMemo(
+    () => allRows.filter((r) => r.status === "PENDING_VERIFICATION").length,
+    [allRows]
+  );
+  // Pending-verification workspaces surface FIRST — they await the one-click
+  // "Activate Workspace" clearance — then the rest keep the server order.
+  const rows = useMemo(() => {
+    const filtered = statusFilter === "ALL" ? allRows : allRows.filter((r) => r.status === statusFilter);
+    return [...filtered].sort((a, b) => {
+      if (a.status === "PENDING_VERIFICATION" && b.status !== "PENDING_VERIFICATION") return -1;
+      if (b.status === "PENDING_VERIFICATION" && a.status !== "PENDING_VERIFICATION") return 1;
+      return 0;
+    });
+  }, [allRows, statusFilter]);
 
   const setRows = (updater: (prev: AdminTenantRow[]) => AdminTenantRow[]) => {
     setData((prev) => (prev ? { tenants: updater(prev.tenants) } : prev));
@@ -76,19 +108,20 @@ export function TenantsTable() {
   async function applyAction(row: AdminTenantRow, action: "activate" | "suspend" | "trial" | "set-plan", plan?: Plan) {
     if (busyId) return;
     setBusyId(row.id);
-    const res = await apiPatch<{ tenant: AdminTenantRow }>(`/api/admin/tenants/${row.id}`, { action, plan });
+    const res = await apiPatch<{ tenant: { id: string; status: TenantStatus; plan: Plan } }>(`/api/admin/tenants/${row.id}`, { action, plan });
     setBusyId(null);
-    if (res.ok) {
+    if (res.ok && res.data) {
+      // The server response is the source of truth — activation from pending
+      // flips the workspace to TRIAL with a fresh 14-day window.
       setRows((prev) =>
-        prev.map((r) =>
-          r.id === row.id
-            ? { ...r, status: (action === "set-plan" ? r.status : (action === "activate" ? "ACTIVE" : action === "suspend" ? "SUSPENDED" : "TRIAL")) as AdminTenantRow["status"], plan: plan ?? r.plan }
-            : r
-        )
+        prev.map((r) => (r.id === row.id ? { ...r, status: res.data!.tenant.status, plan: plan ?? r.plan } : r))
       );
+      const wasPending = row.status === "PENDING_VERIFICATION";
       const planLabel = plan ? t(PLAN_LABEL_KEYS[plan]) : "";
       const messages: Record<string, string> = {
-        activate: t("tenants.reactivatedToast", { name: row.name }),
+        activate: wasPending
+          ? t("tenants.workspaceActivatedToast", { name: row.name })
+          : t("tenants.reactivatedToast", { name: row.name }),
         suspend: t("tenants.suspendedToast", { name: row.name }),
         trial: t("tenants.trialToast", { name: row.name }),
         "set-plan": t("tenants.planToast", { name: row.name, plan: planLabel }),
@@ -140,15 +173,54 @@ export function TenantsTable() {
         </div>
       </div>
 
-      <div className="relative max-w-sm">
-        <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-        <Input
-          placeholder={t("tenants.searchPlaceholder")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="ps-9"
-          aria-label={t("tenants.searchAria")}
-        />
+      {/* #54 — pending verification banner: workspaces awaiting the
+          one-click "Activate Workspace" clearance. */}
+      {pendingCount > 0 ? (
+        <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+          <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
+            <span className="text-sm font-medium">
+              {t("tenants.pendingBanner", { count: String(pendingCount) })}
+            </span>
+            {statusFilter !== "PENDING_VERIFICATION" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 border-amber-500/50 bg-background hover:bg-amber-500/10"
+                onClick={() => setStatusFilter("PENDING_VERIFICATION")}
+              >
+                {t("tenants.reviewPending")}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative max-w-sm flex-1">
+          <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <Input
+            placeholder={t("tenants.searchPlaceholder")}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="ps-9"
+            aria-label={t("tenants.searchAria")}
+          />
+        </div>
+        <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as TenantStatus | "ALL")}>
+          <SelectTrigger className="w-44" aria-label={t("tenants.filterAria")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STATUS_FILTER_OPTIONS.map((option) => (
+              <SelectItem key={option} value={option}>
+                {option === "PENDING_VERIFICATION"
+                  ? `${t(STATUS_FILTER_KEYS[option])}${pendingCount > 0 ? ` (${pendingCount})` : ""}`
+                  : t(STATUS_FILTER_KEYS[option])}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
 
       {error ? (
@@ -236,7 +308,7 @@ export function TenantsTable() {
                       </td>
                       <td className="px-4 py-3.5 text-muted-foreground">{formatDate(row.createdAt, lang)}</td>
                       <td className="px-6 py-3.5">
-                        <div className="flex justify-end gap-1">
+                        <div className="flex justify-end gap-1.5">
                           <Button
                             variant="ghost"
                             size="icon"
@@ -245,7 +317,20 @@ export function TenantsTable() {
                           >
                             <Eye className="h-4 w-4" />
                           </Button>
-                          {row.status === "SUSPENDED" ? (
+                          {row.status === "PENDING_VERIFICATION" ? (
+                            // #54 — one-click "Activate Workspace": clears
+                            // the pending verification and starts the full
+                            // 14-day trial window.
+                            <Button
+                              size="sm"
+                              onClick={() => setActivateTarget(row)}
+                              disabled={busyId === row.id}
+                              className="gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400"
+                            >
+                              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                              {t("tenants.activateWorkspace")}
+                            </Button>
+                          ) : row.status === "SUSPENDED" ? (
                             <Button
                               variant="ghost"
                               size="icon"
@@ -268,7 +353,7 @@ export function TenantsTable() {
                               <Ban className="h-4 w-4" />
                             </Button>
                           )}
-                          {row.status !== "TRIAL" ? (
+                          {row.status !== "TRIAL" && row.status !== "PENDING_VERIFICATION" ? (
                             <Button
                               variant="ghost"
                               size="icon"
@@ -290,6 +375,29 @@ export function TenantsTable() {
           )}
         </CardContent>
       </Card>
+
+      {/* #54 — Activate Workspace confirmation (pending verification). */}
+      <AlertDialog open={Boolean(activateTarget)} onOpenChange={(open) => !open && setActivateTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("tenants.activateTitle", { name: activateTarget?.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("tenants.activateDesc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              className="gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400"
+              onClick={() => {
+                if (activateTarget) applyAction(activateTarget, "activate");
+                setActivateTarget(null);
+              }}
+            >
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              {t("tenants.activateConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Suspend confirmation */}
       <AlertDialog open={Boolean(suspendTarget)} onOpenChange={(open) => !open && setSuspendTarget(null)}>

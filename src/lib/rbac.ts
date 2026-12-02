@@ -41,6 +41,7 @@ export type ApiErrorCode =
   | "INSUFFICIENT_ROLE" // 403 — role lacks the required privilege level
   | "TENANT_REQUIRED" // 403 — route needs a café workspace the caller lacks
   | "TENANT_SUSPENDED" // 403 — the caller's café workspace is suspended
+  | "TENANT_PENDING_VERIFICATION" // 403 — #54: workspace awaits Super Admin activation
   | "TARGET_PROTECTED"; // 403 — the acted-upon account cannot be managed
 
 /** Structured authorization error. `error` stays a human-readable string for the UI. */
@@ -225,6 +226,18 @@ export function withAuth<TParams = Record<string, string>>(
           403,
           "TENANT_REQUIRED",
           "No café workspace is associated with this account."
+        );
+      }
+      // #54 — manual activation gateway: a newly registered workspace stays
+      // PENDING_VERIFICATION and every workspace API stays locked until the
+      // Super Admin explicitly clears it via the Admin Portal's one-click
+      // "Activate Workspace" action (which starts the 14-day trial window).
+      if (user.tenant.status === "PENDING_VERIFICATION") {
+        return authzError(
+          403,
+          "TENANT_PENDING_VERIFICATION",
+          "Your workspace is pending verification. We will activate it as soon as our team reviews your registration — usually within hours.",
+          { pendingVerification: true }
         );
       }
       if (user.tenant.status === "SUSPENDED") {

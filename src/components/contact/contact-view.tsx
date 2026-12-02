@@ -13,7 +13,7 @@
 // dashboard's expired-trial gate.
 
 import { useState } from "react";
-import { ArrowLeft, CalendarClock, CheckCircle2, Loader2, Mail, Send } from "lucide-react";
+import { ArrowLeft, CalendarClock, CheckCircle2, Loader2, Mail, Phone, Send } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -32,6 +32,7 @@ import { LandingFooter } from "@/components/landing/footer";
 import { LanguageSwitcher } from "@/components/shared/language-switcher";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { SUPPORT_EMAIL } from "@/lib/subscription";
+import { ADMIN_SMS_PHONE } from "@/lib/admin-phone";
 import { useI18n } from "@/lib/i18n";
 
 const TOPIC_OPTIONS = ["TECHNICAL", "BILLING", "SETUP", "GENERAL"] as const;
@@ -209,7 +210,8 @@ export function ContactView({ onBack }: { onBack: () => void }) {
               </CardContent>
             </Card>
 
-            {/* Direct email card — one-tap routing to the support inbox. */}
+            {/* Direct contact channels — the support email AND the admin
+                phone, side by side: one tap each (mailto / tel). */}
             <div className="space-y-6">
               <Card className="border-amber-500/40 bg-amber-500/5 shadow-sm">
                 <CardContent className="p-6">
@@ -225,6 +227,27 @@ export function ContactView({ onBack }: { onBack: () => void }) {
                   </Button>
                   <p className="mt-3 break-all text-center text-xs font-medium text-primary" dir="ltr">
                     {SUPPORT_EMAIL}
+                  </p>
+                </CardContent>
+              </Card>
+
+              {/* #54 — the administrative phone line, displayed prominently
+                  alongside the support email: payment verification,
+                  onboarding assistance, rapid manual activation. */}
+              <Card className="border-emerald-500/40 bg-emerald-500/5 shadow-sm">
+                <CardContent className="p-6">
+                  <h2 className="text-base font-semibold">{t("contact.phone.title")}</h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                    {t("contact.phone.body")}
+                  </p>
+                  <Button asChild variant="outline" className="mt-4 w-full gap-2 border-emerald-500/40 hover:bg-emerald-500/10">
+                    <a href={`tel:${ADMIN_SMS_PHONE}`}>
+                      <Phone className="size-4" aria-hidden="true" />
+                      {t("contact.phone.button")}
+                    </a>
+                  </Button>
+                  <p className="mt-3 text-center text-xs font-medium text-emerald-700 dark:text-emerald-400" dir="ltr">
+                    {ADMIN_SMS_PHONE}
                   </p>
                 </CardContent>
               </Card>

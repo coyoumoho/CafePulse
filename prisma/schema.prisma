@@ -613,6 +613,39 @@ model ContactMessage {
   @@index([createdAt])
 }
 
+// #54 — Multi-channel immediate Super Admin alerts. Every new registration
+// or Cash Plus subscription submission INSTANTLY dispatches two notifications
+// (one per channel) with the user's details and selected plan:
+//
+//   channel EMAIL → touilebabdelmounim74@gmail.com (full subject + body)
+//   channel SMS   → +212621862014 (compact direct alert)
+//
+// Each dispatch is persisted with its fully-composed content so the Admin
+// Portal's live alert feed (polled near-real-time) IS the in-app delivery
+// channel, while delivery status records the outbound transport:
+//   SENT    — an ADMIN_ALERT_WEBHOOK_URL gateway accepted the payload
+//   LOGGED  — delivered to the platform alert inbox (no external gateway
+//             configured; the composed email/SMS content is on record)
+//   FAILED  — the configured gateway rejected/errored the delivery
+model AdminAlert {
+  id          String    @id @default(cuid())
+  kind        String // REGISTRATION | PAYMENT_SUBMISSION
+  channel     String // EMAIL | SMS
+  recipient   String // destination address on file (email / phone)
+  subject     String // email subject line (SMS keeps a short headline here)
+  body        String // fully-composed message content
+  tenantId    String? // related workspace when applicable
+  tenantName  String? // workspace display-name snapshot
+  payloadJson String    @default("{}") // structured details: user, plan, reference…
+  status      String    @default("LOGGED") // SENT | LOGGED | FAILED
+  deliveredAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([kind, createdAt])
+  @@index([channel, createdAt])
+}
+
 model LoyaltyTransaction {
   id             String   @id @default(cuid())
   tenantId       String

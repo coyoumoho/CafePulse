@@ -4,6 +4,7 @@ import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
 import { SUPPORT_EMAIL, SUBSCRIPTION_MAD, toSubscriptionPaymentDTO } from "@/lib/subscription";
+import { notifySuperAdminOfPaymentSubmission } from "@/lib/admin-alerts";
 
 // POST /api/tenant/subscription/confirm — the owner paid the 149 MAD
 // subscription via Cash Plus (RIB on file) and submits the transaction
@@ -72,6 +73,19 @@ export const POST = withAuth(
           method: "CASH_PLUS",
           notify: SUPPORT_EMAIL,
         }),
+      });
+
+      // #54 — IMMEDIATE dual-channel Super Admin alert (email + SMS): a Cash
+      // Plus payment confirmation was submitted and awaits verification.
+      // Never blocks the submission itself.
+      await notifySuperAdminOfPaymentSubmission({
+        tenantId: ctx.tenantId,
+        tenantName: ctx.tenant.name,
+        submitterEmail: ctx.user.email,
+        reference,
+        amount: SUBSCRIPTION_MAD,
+        currency: "MAD",
+        note,
       });
 
       const res = NextResponse.json({ payment: toSubscriptionPaymentDTO(payment) });

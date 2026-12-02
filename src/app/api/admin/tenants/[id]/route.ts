@@ -4,6 +4,7 @@ import { jsonError } from "@/lib/auth";
 import { withAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
 import { toOrderDTO } from "@/lib/dto";
+import { TRIAL_DAYS } from "@/lib/subscription";
 import { PLANS, TENANT_STATUSES, type AdminTenantDetail, type TenantUserRow } from "@/lib/types";
 
 export const GET = withAuth<{ id: string }>({ permission: "admin:read" }, async (_req, _ctx, route) => {
@@ -68,12 +69,23 @@ export const PATCH = withAuth<{ id: string }>({ permission: "admin:write" }, asy
   let plan: string | undefined;
   let auditAction: string;
   let details = "";
+  // #54 — activation from PENDING_VERIFICATION starts a FRESH 14-day trial
+  // window (the member never loses trial days to the verification wait).
+  let resetTrial: Date | null = null;
 
   switch (action) {
     case "activate":
-      status = "ACTIVE";
-      auditAction = "TENANT_ACTIVATED";
-      details = "Workspace reactivated.";
+      if (tenant.status === "PENDING_VERIFICATION") {
+        // One-click "Activate Workspace": pending verification cleared.
+        status = "TRIAL";
+        resetTrial = new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
+        auditAction = "WORKSPACE_ACTIVATED";
+        details = "Pending verification cleared — workspace activated (14-day trial window started).";
+      } else {
+        status = "ACTIVE";
+        auditAction = "TENANT_ACTIVATED";
+        details = "Workspace reactivated.";
+      }
       break;
     case "suspend":
       status = "SUSPENDED";
@@ -103,7 +115,11 @@ export const PATCH = withAuth<{ id: string }>({ permission: "admin:write" }, asy
 
   const updated = await db.tenant.update({
     where: { id },
-    data: { ...(status ? { status } : {}), ...(plan ? { plan } : {}) },
+    data: {
+      ...(status ? { status } : {}),
+      ...(plan ? { plan } : {}),
+      ...(resetTrial ? { trialEndsAt: resetTrial } : {}),
+    },
   });
 
   await logAudit({

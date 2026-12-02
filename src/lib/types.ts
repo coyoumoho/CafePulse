@@ -1,14 +1,18 @@
 // CafePulse shared domain types (used by both API routes and client components)
 
 export type UserRole = "SUPER_ADMIN" | "OWNER" | "MANAGER" | "STAFF" | "CUSTOMER";
-export type TenantStatus = "TRIAL" | "ACTIVE" | "SUSPENDED";
+// #54 — PENDING_VERIFICATION: every new self-serve registration lands in
+// this status. The workspace stays locked (tenant APIs + dashboard) until the
+// Super Admin explicitly clears it via the Admin Portal's one-click
+// "Activate Workspace" action (which starts the 14-day trial window).
+export type TenantStatus = "PENDING_VERIFICATION" | "TRIAL" | "ACTIVE" | "SUSPENDED";
 export type Plan = "FREE" | "PRO" | "ENTERPRISE";
 export type OrderStatus = "PENDING" | "PREPARING" | "READY" | "COMPLETED" | "CANCELLED";
 export type OrderType = "DINE_IN" | "TAKEAWAY";
 export type PaymentStatus = "UNPAID" | "PAID";
 export type Lang = "ar" | "en" | "fr";
 
-export const TENANT_STATUSES: TenantStatus[] = ["TRIAL", "ACTIVE", "SUSPENDED"];
+export const TENANT_STATUSES: TenantStatus[] = ["PENDING_VERIFICATION", "TRIAL", "ACTIVE", "SUSPENDED"];
 export const PLANS: Plan[] = ["FREE", "PRO", "ENTERPRISE"];
 export const ORDER_STATUSES: OrderStatus[] = ["PENDING", "PREPARING", "READY", "COMPLETED", "CANCELLED"];
 export const KITCHEN_STATUSES: OrderStatus[] = ["PENDING", "PREPARING", "READY"];
@@ -610,6 +614,8 @@ export interface AdminStats {
   activeTenants: number;
   trialTenants: number;
   suspendedTenants: number;
+  pendingTenants: number;
+  pendingAlerts: number;
   totalUsers: number;
   totalOrders: number;
   totalRevenue: number;
@@ -655,6 +661,33 @@ export interface AdminTenantDetail {
   users: TenantUserRow[];
   menuCount: number;
   recentOrders: OrderDTO[];
+}
+
+/* ── #54: Multi-channel immediate Super Admin alerts ─────────────────────── */
+
+export type AdminAlertKind = "REGISTRATION" | "PAYMENT_SUBMISSION";
+export type AdminAlertChannel = "EMAIL" | "SMS";
+export type AdminAlertDelivery = "SENT" | "LOGGED" | "FAILED";
+
+export interface AdminAlertDTO {
+  id: string;
+  kind: AdminAlertKind;
+  channel: AdminAlertChannel;
+  recipient: string;
+  subject: string;
+  body: string;
+  tenantId: string | null;
+  tenantName: string | null;
+  payload: Record<string, unknown>;
+  status: AdminAlertDelivery;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminAlertsResponse {
+  alerts: AdminAlertDTO[];
+  /** Count of alerts created within the last 24h (the live badge hint). */
+  recentCount: number;
 }
 
 export interface AuditEntry {

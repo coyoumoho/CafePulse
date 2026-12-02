@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { hashPassword, setAuthCookies, signAccessToken, issueRefreshToken, toAuthUser, toTenantInfo, jsonError } from "@/lib/auth";
 import { ensureSeeded, seedTenantStarterData } from "@/lib/seed";
 import { TRIAL_DAYS } from "@/lib/subscription";
+import { logAudit } from "@/lib/audit";
+import { notifySuperAdminOfRegistration } from "@/lib/admin-alerts";
 import type { RegisterPayload } from "@/lib/types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -55,12 +57,18 @@ export async function POST(req: NextRequest) {
 
     // Every NEW sign-up gets the clean 14-day free trial window — the
     // explicit trialEndsAt drives the dashboard countdown, the expiring
-    // notification sweep and the upgrade flow.
+    // notification sweep and the upgrade flow. When the Super Admin clears
+    // the workspace ("Activate Workspace"), the window RESETS so the member
+    // always receives the full 14 days from the moment of activation.
     const trialEndsAt = new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
 
     const user = await db.$transaction(async (tx) => {
+      // #54 — Manual activation gateway: every newly subscribed account is
+      // created PENDING_VERIFICATION by default. Workspace access stays
+      // RESTRICTED (API + dashboard gated) until the Super Admin explicitly
+      // clears it via the Admin Portal's one-click "Activate Workspace".
       const tenant = await tx.tenant.create({
-        data: { name: cafeName, slug, status: "TRIAL", plan: "FREE", trialEndsAt },
+        data: { name: cafeName, slug, status: "PENDING_VERIFICATION", plan: "FREE", trialEndsAt },
       });
       return tx.user.create({
         data: {
@@ -72,6 +80,28 @@ export async function POST(req: NextRequest) {
         },
         include: { tenant: true },
       });
+    });
+
+    // The registration audit entry (platform trail).
+    await logAudit({
+      actorEmail: user.email,
+      actorName: user.name,
+      action: "REGISTRATION",
+      targetType: "tenant",
+      targetName: user.tenant!.name,
+      details: `New workspace registered (${cafeName}) — PENDING_VERIFICATION. Dual-channel alert dispatched to the Super Admin.`,
+    });
+
+    // #54 — IMMEDIATE dual-channel Super Admin alert (email + SMS), carrying
+    // the user's details and selected plan. Fires the instant the workspace
+    // is created; dispatch failures never block the registration itself.
+    await notifySuperAdminOfRegistration({
+      ownerName: user.name,
+      ownerEmail: user.email,
+      cafeName: user.tenant!.name,
+      slug: user.tenant!.slug,
+      plan: "FREE (14-day trial)",
+      tenantId: user.tenantId!,
     });
 
     // Give the fresh workspace a sample menu + starter orders so the dashboard is alive on day one.

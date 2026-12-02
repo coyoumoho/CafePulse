@@ -71,6 +71,36 @@ export function AdminOverview({ onOpenTenants }: { onOpenTenants: () => void }) 
 
       {stats ? (
         <>
+          {/* #54 — pending verification banner: newly registered workspaces
+              await the one-click "Activate Workspace" clearance. */}
+          {stats.pendingTenants > 0 ? (
+            <button
+              type="button"
+              onClick={onOpenTenants}
+              className="flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3.5 text-start transition-colors hover:bg-amber-500/15"
+            >
+              <span className="flex items-center gap-3">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                  <Clock3 className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <span>
+                  <span className="block text-sm font-semibold text-amber-900 dark:text-amber-200">
+                    {stats.pendingTenants === 1
+                      ? t("admin.stats.pendingOne")
+                      : t("admin.stats.pendingMany", { count: String(stats.pendingTenants) })}
+                  </span>
+                  <span className="block text-xs text-amber-800/80 dark:text-amber-300/80">
+                    {t("admin.stats.pendingSub")}
+                  </span>
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5 text-sm font-semibold text-amber-800 underline-offset-2 hover:underline dark:text-amber-300">
+                {t("admin.stats.pendingReview")}
+                <ArrowRight className="h-4 w-4 rtl:-scale-x-100" aria-hidden="true" />
+              </span>
+            </button>
+          ) : null}
+
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <StatCard
               icon={Building2}

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Building2, ExternalLink, HandCoins, LayoutDashboard, LogOut, Menu as MenuIcon, MessageSquareText, ScrollText } from "lucide-react";
+import { Bell, Building2, ExternalLink, HandCoins, LayoutDashboard, LogOut, Menu as MenuIcon, MessageSquareText, ScrollText } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -14,13 +14,14 @@ import { TenantsTable } from "@/components/admin/tenants-table";
 import { AuditLogView } from "@/components/admin/audit-log-view";
 import { PaymentsTable } from "@/components/admin/payments-table";
 import { MessagesInbox } from "@/components/admin/messages-inbox";
+import { AlertsFeed, AlertsNavBadge } from "@/components/admin/alerts-feed";
 import { useAuthStore } from "@/store/auth";
 import { useI18n } from "@/lib/i18n";
 import { initials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { LucideIcon } from "lucide-react";
 
-export type AdminView = "overview" | "tenants" | "payments" | "messages" | "audit";
+export type AdminView = "overview" | "alerts" | "tenants" | "payments" | "messages" | "audit";
 
 function AdminSidebarContent({ view, setView, onNavigate }: { view: AdminView; setView: (v: AdminView) => void; onNavigate?: () => void }) {
   const { user, logout } = useAuthStore();
@@ -28,6 +29,9 @@ function AdminSidebarContent({ view, setView, onNavigate }: { view: AdminView; s
 
   const NAV: { id: AdminView; label: string; icon: LucideIcon }[] = [
     { id: "overview", label: t("admin.nav.overview"), icon: LayoutDashboard },
+    // #54 — multi-channel immediate alerts: live-polling badge toasts the
+    // instant a new registration / payment dispatch arrives.
+    { id: "alerts", label: t("admin.nav.alerts"), icon: Bell },
     { id: "tenants", label: t("admin.nav.tenants"), icon: Building2 },
     { id: "payments", label: t("admin.nav.payments"), icon: HandCoins },
     { id: "messages", label: t("admin.nav.messages"), icon: MessageSquareText },
@@ -63,6 +67,7 @@ function AdminSidebarContent({ view, setView, onNavigate }: { view: AdminView; s
             >
               <item.icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
               {item.label}
+              {item.id === "alerts" ? <AlertsNavBadge /> : null}
             </button>
           ))}
         </nav>
@@ -147,7 +152,9 @@ export function AdminShell() {
 
         <main className="custom-scrollbar flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
-            {view === "tenants" ? (
+            {view === "alerts" ? (
+              <AlertsFeed onOpenTenants={() => setView("tenants")} />
+            ) : view === "tenants" ? (
               <TenantsTable />
             ) : view === "payments" ? (
               <PaymentsTable />

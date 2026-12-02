@@ -8,12 +8,14 @@ export const GET = withAuth({ permission: "admin:read" }, async (_req, _ctx) => 
   try {
     await ensureSeeded();
 
-    const [tenants, totalUsers, ordersAgg, recentTenantRows, recentAudit] = await Promise.all([
+    const [tenants, totalUsers, ordersAgg, recentTenantRows, recentAudit, recentAlerts] = await Promise.all([
       db.tenant.findMany({ orderBy: { createdAt: "desc" } }),
       db.user.count(),
       db.order.aggregate({ where: { status: { not: "CANCELLED" } }, _sum: { total: true }, _count: true }),
       db.tenant.findMany({ orderBy: { createdAt: "desc" }, take: 6 }),
       db.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 5 }),
+      // #54 — multi-channel immediate alerts dispatched in the last 24h
+      db.adminAlert.count({ where: { createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) } } }),
     ]);
 
     const ownerUsers = await db.user.findMany({
@@ -57,6 +59,8 @@ export const GET = withAuth({ permission: "admin:read" }, async (_req, _ctx) => 
       activeTenants: statusCount("ACTIVE"),
       trialTenants: statusCount("TRIAL"),
       suspendedTenants: statusCount("SUSPENDED"),
+      pendingTenants: statusCount("PENDING_VERIFICATION"),
+      pendingAlerts: recentAlerts,
       totalUsers,
       totalOrders: ordersAgg._count,
       totalRevenue: Math.round((ordersAgg._sum.total ?? 0) * 100) / 100,

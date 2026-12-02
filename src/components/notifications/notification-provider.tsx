@@ -35,8 +35,16 @@ export function NotificationProvider({ navigate }: { navigate: (to: string) => v
   const tenant = useAuthStore((state) => state.tenant);
   const status = useAuthStore((state) => state.status);
 
+  // #54 — members of PENDING_VERIFICATION workspaces are behind the manual
+  // activation gate: their tenant APIs are locked, so the realtime layer
+  // stays off (same as suspended workspaces) until the workspace is cleared.
   const active =
-    status === "ready" && user !== null && user.role !== "SUPER_ADMIN" && tenant !== null;
+    status === "ready" &&
+    user !== null &&
+    user.role !== "SUPER_ADMIN" &&
+    tenant !== null &&
+    tenant.status !== "PENDING_VERIFICATION" &&
+    tenant.status !== "SUSPENDED";
 
   const fetch = useNotificationStore((state) => state.fetch);
   const receive = useNotificationStore((state) => state.receive);

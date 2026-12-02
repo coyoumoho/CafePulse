@@ -6,12 +6,15 @@ import { cn } from "@/lib/utils";
 import type { OrderStatus, PaymentStatus, Plan, TenantStatus, UserRole } from "@/lib/types";
 
 const TENANT_STATUS_STYLES: Record<TenantStatus, string> = {
+  PENDING_VERIFICATION:
+    "border-dashed bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/50",
   ACTIVE: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
   TRIAL: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30",
   SUSPENDED: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
 };
 
 const TENANT_STATUS_KEYS: Record<TenantStatus, string> = {
+  PENDING_VERIFICATION: "status.tenant.pendingVerification",
   ACTIVE: "status.tenant.active",
   TRIAL: "status.tenant.trial",
   SUSPENDED: "status.tenant.suspended",

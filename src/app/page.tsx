@@ -14,6 +14,7 @@ import { SuperAdminHome } from "@/components/shared/super-admin-home";
 import { LandingPage } from "@/components/landing";
 import { AuthScreen } from "@/components/auth/auth-screen";
 import { SuspendedScreen } from "@/components/auth/suspended-screen";
+import { PendingVerificationScreen } from "@/components/auth/pending-screen";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { ContactView } from "@/components/contact/contact-view";
 import { CustomerMenuView } from "@/components/customer/customer-menu-view";
@@ -134,6 +135,10 @@ export default function Home() {
     content =
       tenant?.status === "SUSPENDED" ? (
         <SuspendedScreen tenantName={tenant.name} />
+      ) : tenant?.status === "PENDING_VERIFICATION" ? (
+        // #54 — manual activation gateway: the workspace stays locked behind
+        // the verification screen until the Super Admin activates it.
+        <PendingVerificationScreen tenantName={tenant.name} />
       ) : (
         <DashboardShell route={DASHBOARD_VIEWS.includes(route) ? route : "dashboard"} navigate={navigate} />
       );
