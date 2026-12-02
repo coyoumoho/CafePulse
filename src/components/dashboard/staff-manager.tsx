@@ -4,8 +4,8 @@
 // to the OWNER role server-side (staff:manage permission) — even if this UI
 // were tampered with, managers and staff would receive 403 Forbidden.
 
-import { useState } from "react";
-import { Check, Copy, KeyRound, Plus, Power, Trash2, UserRoundX, Users } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Check, Coins, Copy, KeyRound, Plus, Power, Trash2, UserRoundX, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -43,15 +43,30 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { UserRoleBadge } from "@/components/shared/status-badges";
 import { RefreshButton } from "@/components/shared/refresh-button";
-import { apiDelete, apiPatch, apiPost } from "@/lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
 import { useApiData } from "@/lib/use-api-data";
 import { useAuthStore } from "@/store/auth";
 import { useI18n } from "@/lib/i18n";
-import { formatDate, initials } from "@/lib/format";
-import type { UserRole } from "@/lib/types";
-import type { StaffRow } from "@/lib/types";
+import { formatDate, formatMoney, initials } from "@/lib/format";
+import type { StaffRow, TenantSettingsDTO, TipSummaryRow, UserRole } from "@/lib/types";
 
 const ASSIGNABLE_ROLES: UserRole[] = ["MANAGER", "STAFF"];
+
+/** #55 — fetches the per-waiter tips summary + the tenant currency. */
+async function fetchTipsOversight(): Promise<{
+  byUser: Record<string, TipSummaryRow>;
+  currency: string;
+} | null> {
+  const [tipsRes, settingsRes] = await Promise.all([
+    apiGet<{ tips: TipSummaryRow[] }>("/api/tenant/tips"),
+    apiGet<{ settings: TenantSettingsDTO }>("/api/tenant/settings"),
+  ]);
+  if (!tipsRes.ok || !tipsRes.data) return null;
+  return {
+    byUser: Object.fromEntries(tipsRes.data.tips.map((row) => [row.userId, row])),
+    currency: settingsRes.ok && settingsRes.data ? settingsRes.data.settings.currency : "USD",
+  };
+}
 
 export function StaffManager() {
   const me = useAuthStore((s) => s.user);
@@ -196,6 +211,35 @@ export function StaffManager() {
 
   const isManageable = (m: StaffRow) => (m.role === "MANAGER" || m.role === "STAFF") && m.id !== me?.id;
 
+  /* #55 — per-waiter tip totals (today) for the oversight table. */
+  const [tipsByUser, setTipsByUser] = useState<Record<string, TipSummaryRow>>({});
+  const [currency, setCurrency] = useState("USD");
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const data = await fetchTipsOversight();
+      if (!cancelled && data) {
+        setTipsByUser(data.byUser);
+        setCurrency(data.currency);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshAll = useCallback(() => {
+    refresh();
+    // #55 — the tips oversight refreshes with the team list.
+    void (async () => {
+      const data = await fetchTipsOversight();
+      if (data) {
+        setTipsByUser(data.byUser);
+        setCurrency(data.currency);
+      }
+    })();
+  }, [refresh]);
+
   return (
     <section aria-labelledby="team-heading" className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -206,7 +250,7 @@ export function StaffManager() {
           <p className="mt-1 text-sm text-muted-foreground">{t("team.sub")}</p>
         </div>
         <div className="flex gap-2">
-          <RefreshButton onClick={refresh} loading={refreshing} />
+          <RefreshButton onClick={refreshAll} loading={refreshing} />
           <Dialog open={addOpen} onOpenChange={setAddOpen}>
             <DialogTrigger asChild>
               <Button className="gap-2">
@@ -311,6 +355,7 @@ export function StaffManager() {
                     <th className="px-6 py-3.5 font-medium">{t("team.colMember")}</th>
                     <th className="px-4 py-3.5 font-medium">{t("common.role")}</th>
                     <th className="px-4 py-3.5 font-medium">{t("common.status")}</th>
+                    <th className="px-4 py-3.5 font-medium">{t("team.tipsToday")}</th>
                     <th className="px-4 py-3.5 font-medium">{t("team.colJoined")}</th>
                     <th className="px-6 py-3.5 text-end font-medium">{t("common.actions")}</th>
                   </tr>
@@ -371,6 +416,21 @@ export function StaffManager() {
                           <Badge variant="outline" className="border-red-500/30 bg-red-500/10 font-medium text-red-700 dark:text-red-400">
                             {t("common.deactivated")}
                           </Badge>
+                        )}
+                      </td>
+                      {/* #55 — tips recorded today (waiter oversight). */}
+                      <td className="px-4 py-3.5">
+                        {tipsByUser[member.id] && tipsByUser[member.id].today > 0 ? (
+                          <Badge
+                            variant="outline"
+                            className="gap-1 border-amber-500/30 bg-amber-500/10 font-medium text-amber-700 dark:text-amber-400"
+                            title={t("team.tipsWeek") + ": " + formatMoney(tipsByUser[member.id].week, currency, lang)}
+                          >
+                            <Coins className="h-3 w-3" aria-hidden="true" />
+                            {formatMoney(tipsByUser[member.id].today, currency, lang)}
+                          </Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground/50">—</span>
                         )}
                       </td>
                       <td className="px-4 py-3.5 text-muted-foreground">{formatDate(member.createdAt, lang)}</td>

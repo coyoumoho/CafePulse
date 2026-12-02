@@ -22,10 +22,21 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "CafePulse — The Operating System for Modern Cafés",
+  title: "CafePulse — The All-Inclusive Operating System for Food Service",
   description:
-    "CafePulse is the multi-tenant management platform for modern cafés — menus, live orders, staff roles and revenue analytics in a single dashboard.",
-  keywords: ["CafePulse", "cafe management", "SaaS", "multi-tenant", "restaurant software"],
+    "CafePulse is the all-inclusive operating system for food service — cafés, full-service restaurants, fast food and snack bars alike: QR menus, live orders, digital loyalty, staff oversight with tips, and revenue analytics in a single dashboard.",
+  keywords: [
+    "CafePulse",
+    "cafe management",
+    "restaurant POS",
+    "fast food software",
+    "snack bar POS",
+    "QR menu ordering",
+    "waiter tips",
+    "SaaS",
+    "multi-tenant",
+    "restaurant software",
+  ],
   authors: [{ name: "CafePulse" }],
   icons: {
     icon:

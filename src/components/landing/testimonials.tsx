@@ -11,12 +11,15 @@ const TESTIMONIAL_KEYS = [
   "landing.testimonials.t1",
   "landing.testimonials.t2",
   "landing.testimonials.t3",
+  "landing.testimonials.t4",
 ] as const;
 
+// One voice per vertical — café, full-service restaurant, fast food, snack bar.
 const TESTIMONIAL_META = [
   { name: "Yasmine El Fassi", roleKey: "landing.testimonials.r1", initials: "YF" },
   { name: "Karim Benali", roleKey: "landing.testimonials.r2", initials: "KB" },
   { name: "Sanaa Idrissi", roleKey: "landing.testimonials.r3", initials: "SI" },
+  { name: "Omar Tazi", roleKey: "landing.testimonials.r4", initials: "OT" },
 ] as const;
 
 function Stars() {
@@ -51,8 +54,8 @@ export function TestimonialsSection({ onContact }: { onContact: () => void }) {
           </p>
         </motion.div>
 
-        {/* Testimonial cards — social proof from café owners. */}
-        <div className="mt-10 grid gap-5 md:grid-cols-3">
+        {/* Testimonial cards — one social-proof voice per food-service vertical. */}
+        <div className="mt-10 grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
           {TESTIMONIAL_KEYS.map((key, index) => {
             const meta = TESTIMONIAL_META[index];
             return (

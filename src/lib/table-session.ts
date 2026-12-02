@@ -392,8 +392,18 @@ export type SettleTableOutcome =
       bill: TableBillDTO;
       /** Phase 8 — points accrued at settlement (member checked in). */
       loyaltyAccrual: { memberId: string; memberName: string; points: number; tier: string } | null;
+      /** #55 — tip recorded at settlement and attributed to its waiter. */
+      tip: { waiterId: string; waiterName: string; amount: number } | null;
     }
   | { ok: false; status: 404 | 400 };
+
+/** #55 — a waiter tip to record at settlement. `toUserId` must be an active
+ *  OWNER / MANAGER / STAFF member of the settling tenant (validated against
+ *  the fresh DB row inside this module — never trusted from the caller). */
+export interface SettlementTip {
+  amount: number;
+  toUserId: string;
+}
 
 /**
  * Closes the table's OPEN sitting when nothing is left on it (no unpaid
@@ -436,7 +446,8 @@ export async function closeSessionIfDrained(tableId: string): Promise<void> {
 export async function settleTableBill(
   tableId: string,
   tenantId: string,
-  paymentMethod: string
+  paymentMethod: string,
+  tip?: SettlementTip
 ): Promise<SettleTableOutcome> {
   // Real-time bill — computed INSIDE the lock so an in-flight checkout can
   // never slip past the settlement (it waits for the lock, then lands on the
@@ -466,6 +477,24 @@ export async function settleTableBill(
       : 0;
     const points = member ? accrualPoints(bill.totals.total, pointsPerUnit, multiplier) : 0;
 
+    // #55 — tip attribution: the waiter receiving the tip, revalidated against
+    // the fresh DB row INSIDE the settlement path (active OWNER/MANAGER/STAFF
+    // member of this tenant). A tip is only meaningful on a real settled bill
+    // — ghost-cart clears (zero orders) never record one.
+    let tipRow: { waiterId: string; waiterName: string; amount: number } | null = null;
+    if (tip && tip.amount > 0 && bill.orders.length > 0) {
+      const waiter = await db.user.findUnique({ where: { id: tip.toUserId } });
+      if (
+        !waiter ||
+        !waiter.isActive ||
+        waiter.tenantId !== tenantId ||
+        (waiter.role !== "OWNER" && waiter.role !== "MANAGER" && waiter.role !== "STAFF")
+      ) {
+        return { ok: false, status: 400 };
+      }
+      tipRow = { waiterId: waiter.id, waiterName: waiter.name, amount: round2(tip.amount) };
+    }
+
     await db.$transaction(async (tx) => {
       if (orderIds.length > 0) {
         await tx.order.updateMany({
@@ -485,7 +514,19 @@ export async function settleTableBill(
       if (bill.session) {
         await tx.tableSession.update({
           where: { id: bill.session.id },
-          data: { status: "CLOSED", closedAt: now, paymentMethod },
+          data: {
+            status: "CLOSED",
+            closedAt: now,
+            paymentMethod,
+            // #55 — the tip moves with the settlement, atomically.
+            ...(tipRow
+              ? {
+                  tipAmount: tipRow.amount,
+                  tipToUserId: tipRow.waiterId,
+                  tipToUserName: tipRow.waiterName,
+                }
+              : {}),
+          },
         });
         await tx.cartLine.deleteMany({ where: { sessionId: bill.session.id } });
       }
@@ -521,6 +562,7 @@ export async function settleTableBill(
       loyaltyAccrual: member && points > 0
         ? { memberId: member.id, memberName: member.name, points, tier: tierFor(member.loyaltyLifetimePoints).key }
         : null,
+      tip: tipRow,
     };
   };
 

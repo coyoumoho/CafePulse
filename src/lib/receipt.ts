@@ -257,6 +257,12 @@ const BILL_LABELS = {
     en: "Loyalty reward discount",
     fr: "Remise fidélité",
   },
+  tip: { ar: "إكرامية", en: "Tip", fr: "Pourboire" },
+  totalWithTip: {
+    ar: "الإجمالي مع الإكرامية",
+    en: "Total incl. tip",
+    fr: "Total avec pourboire",
+  },
   loyaltyEarned: {
     ar: "نقاط ولاء: +{points} لـ {name}",
     en: "Loyalty: +{points} pts for {name}",
@@ -374,6 +380,18 @@ export function buildTableBillHtml(
         )}</div>`
       : "";
 
+  // #55 — the tip recorded with this settlement, attributed to its waiter,
+  // plus the grand total including it.
+  const tipRows =
+    bill.tip && bill.tip.amount > 0
+      ? `<div class="row payment"><span>${esc(billLabel("tip", lang))} → ${esc(
+          bill.tip.waiterName
+        )}</span><span>+${money(bill.tip.amount)} ${esc(bill.currency)}</span></div>
+         <div class="row grand"><span>${esc(billLabel("totalWithTip", lang))}</span><span>${money(
+           bill.totals.total + bill.tip.amount
+         )} ${esc(bill.currency)}</span></div>`
+      : "";
+
   return `<!DOCTYPE html>
 <html lang="${lang}" dir="${dir}">
 <head>
@@ -444,6 +462,7 @@ export function buildTableBillHtml(
     <div class="row"><span>${billLabel("tax", lang)} (${bill.taxRate}%)</span><span>${money(bill.totals.taxAmount)} ${esc(bill.currency)}</span></div>
     <div class="row grand"><span>${billLabel("total", lang)}</span><span>${money(bill.totals.total)} ${esc(bill.currency)}</span></div>
     ${paymentLine}
+    ${tipRows}
     ${loyaltyLine}
   </div>
   <div class="status ${statusClass}">${esc(status)}</div>

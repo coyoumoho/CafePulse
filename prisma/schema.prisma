@@ -212,6 +212,12 @@ model TableSession {
   // Phase 8 — the loyalty member checked in at this table: the settled bill's
   // points accrue to THIS member, atomically, inside the settlement transaction.
   loyaltyUserId String? // role CUSTOMER user id (null = anonymous sitting)
+  // #55 — waiter tip handling: the tip recorded when the bill was settled,
+  // attributed to the waiter who served that sitting (owner/manager oversight
+  // aggregates these per waiter; tipToUserName is a durable snapshot).
+  tipAmount     Float   @default(0)
+  tipToUserId   String?
+  tipToUserName String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

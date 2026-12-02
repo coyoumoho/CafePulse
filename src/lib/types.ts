@@ -228,6 +228,8 @@ export interface TableBillDTO {
   };
   /** Phase 8 — the loyalty member checked in at this table (accrues at settle). */
   loyaltyMember: { id: string; name: string; tier: string } | null;
+  /** #55 — the tip recorded on this sitting (present on settlement print payloads). */
+  tip?: { amount: number; waiterName: string } | null;
   generatedAt: string;
 }
 
@@ -239,8 +241,37 @@ export interface SettleTableResult {
   closedAt: string;
   /** Phase 8 — points accrued at settlement (when a member was checked in). */
   loyaltyAccrual: { memberName: string; points: number; tier: string } | null;
+  /** #55 — tip recorded at settlement and attributed to its waiter. */
+  tip: { waiterId: string; waiterName: string; amount: number } | null;
   /** The bill exactly as it was settled (for the PAID receipt print). */
   bill: TableBillDTO & { paymentMethod: string };
+}
+
+/* ------------------------------ waiter tips (#55) ------------------------------ */
+
+/** Active staff member pickable as a tip recipient at settlement. */
+export interface TipWaiterPick {
+  id: string;
+  name: string;
+  role: UserRole;
+}
+
+/** One row of the per-waiter tips summary. */
+export interface TipSummaryRow {
+  userId: string;
+  name: string;
+  /** Tips recorded since the start of today. */
+  today: number;
+  /** Tips recorded over the last 7 days. */
+  week: number;
+  /** Tipped sittings over the last 7 days. */
+  sittings: number;
+}
+
+/** Response of GET /api/tenant/tips — waiter picks + per-waiter tip totals. */
+export interface TipsSummaryResponse {
+  waiters: TipWaiterPick[];
+  tips: TipSummaryRow[];
 }
 
 /* ------------------------------ invoices ------------------------------ */

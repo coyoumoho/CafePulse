@@ -26,6 +26,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Coins,
   CreditCard,
   Loader2,
   Minus,
@@ -82,6 +83,7 @@ import type {
   TableBillDTO,
   TableDTO,
   TenantSettingsDTO,
+  TipSummaryRow,
 } from "@/lib/types";
 
 /* ------------------------------ draft model ------------------------------ */
@@ -198,7 +200,20 @@ export function WaiterView() {
     }
   }, [fetchTables, fetchTableContext, selectedTableId]);
 
+  /* #55 — my tips: today + last 7 days, refreshed whenever a sitting settles. */
+  const [myTips, setMyTips] = useState<TipSummaryRow | null>(null);
+  const fetchTips = useCallback(async () => {
+    const res = await apiGet<{ tips: TipSummaryRow[] }>("/api/tenant/tips");
+    if (res.ok && res.data) {
+      setMyTips(res.data.tips.find((row) => row.userId === user?.id) ?? null);
+    }
+  }, [user?.id]);
+  useEffect(() => {
+    void fetchTips();
+  }, [fetchTips]);
+
   // Realtime: any order/cart/session change refreshes the live panels.
+  // #55 — a settled sitting also refreshes the waiter's own tip totals.
   const { connected } = useRealtime(tenant?.id ?? null, {
     onOrderNew: () => {
       void fetchTables();
@@ -214,6 +229,7 @@ export function WaiterView() {
     },
     onSessionSettled: () => {
       void fetchTables();
+      void fetchTips();
       if (selectedTableId) void fetchTableContext(selectedTableId);
     },
   });
@@ -388,6 +404,40 @@ export function WaiterView() {
           <RefreshButton onClick={() => void refresh()} loading={refreshing} />
         </div>
       </div>
+
+      {/* #55 — my tips (today + last 7 days, from the settled sittings) */}
+      <Card className="border-amber-500/30 bg-amber-500/5 shadow-sm">
+        <CardContent className="flex flex-wrap items-center gap-4 p-4 sm:p-5">
+          <span
+            className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400"
+            aria-hidden="true"
+          >
+            <Coins className="size-5.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">{t("waiter.tipsTitle")}</p>
+            {myTips && (myTips.today > 0 || myTips.week > 0) ? (
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t("waiter.tipsToday")}:{" "}
+                <span className="font-semibold text-foreground">
+                  {formatMoney(myTips.today, currency, lang)}
+                </span>{" "}
+                · {t("waiter.tipsWeek")}:{" "}
+                <span className="font-semibold text-foreground">
+                  {formatMoney(myTips.week, currency, lang)}
+                </span>
+              </p>
+            ) : (
+              <p className="mt-0.5 text-xs text-muted-foreground">{t("waiter.tipsEmpty")}</p>
+            )}
+          </div>
+          {myTips && myTips.today > 0 ? (
+            <p className="text-2xl font-extrabold tabular-nums text-amber-600 dark:text-amber-400">
+              {formatMoney(myTips.today, currency, lang)}
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {tablesError !== null ? (
         <Alert variant="destructive">

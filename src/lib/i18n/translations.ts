@@ -65,6 +65,7 @@ export const AUDIT_ACTION_KEYS: Record<string, string> = {
   LOYALTY_SETTINGS_UPDATED: "audit.action.loyaltySettingsUpdated",
   LOYALTY_ADJUSTED: "audit.action.loyaltyAdjusted",
   LOYALTY_REFUNDED: "audit.action.loyaltyRefunded",
+  TIP_RECORDED: "audit.action.tipRecorded",
   SUBSCRIPTION_SUBMITTED: "audit.action.subscriptionSubmitted",
   SUBSCRIPTION_APPROVED: "audit.action.subscriptionApproved",
   SUBSCRIPTION_REJECTED: "audit.action.subscriptionRejected",
@@ -94,7 +95,7 @@ const ar: Record<string, string> = {
   "common.active": "نشط",
   "common.deactivated": "معطَّل",
   "common.plan": "الخطة",
-  "common.cafeName": "اسم المقهى",
+  "common.cafeName": "اسم المنشأة",
   "common.ownerName": "اسم المالك",
   "common.ownerEmail": "البريد الإلكتروني للمالك",
   "common.adminPortal": "بوابة الإدارة",
@@ -152,11 +153,11 @@ const ar: Record<string, string> = {
 
   // ── Landing: hero ─────────────────────────────────────────────────────────
   "landing.hero.introAria": "مقدمة",
-  "landing.hero.badge": "المرحلة الثانية مباشرة · منصة متعددة المقاهي",
-  "landing.hero.title1": "كل مقهى.",
+  "landing.hero.badge": "نظام تشغيل شامل لكل منشآت الأغذية",
+  "landing.hero.title1": "كل مطبخ.",
   "landing.hero.title2": "نبض واحد.",
   "landing.hero.subtitle":
-    "CafePulse هو منصة الإدارة المتكاملة للمقاهي العصرية — القوائم والطلبات المباشرة وأدوار الفريق وتحليلات الإيرادات في لوحة واحدة، صُممت للمقهى المستقل وسلاسل الفروع على حد سواء.",
+    "CafePulse هو نظام التشغيل الشامل لكل منشآت الأغذية — المقاهي والمطاعم كاملة الخدمة والوجبات السريعة والسناكات على حد سواء: قوائم QR مباشرة، وولاء رقمي، وأدوار فريق وتحليلات إيرادات في لوحة واحدة، صُمم للمنشأة المستقلة وسلاسل الفروع على حد سواء.",
   "landing.hero.ctaStart": "ابدأ تجربتك المجانية",
   "landing.hero.ctaDemo": "جرّب قائمة التجربة المباشرة",
   "landing.hero.note": "لا حاجة لبطاقة ائتمان · تجربة 14 يومًا · إلغاء في أي وقت",
@@ -168,22 +169,22 @@ const ar: Record<string, string> = {
   "landing.hero.chartAria": "مخطط أعمدة لإيرادات آخر سبعة أيام",
   "landing.hero.recent": "أحدث الطلبات",
   "landing.hero.item1": "فلات وايت · كرواسون",
-  "landing.hero.item2": "قهوة مثلجة · كيك الموز",
-  "landing.hero.item3": "كابتشينو ×2",
+  "landing.hero.item2": "برجر دجاج · بطاطس مقلية",
+  "landing.hero.item3": "طاجين لحم · شاي بالنعناع",
   "landing.hero.newOrder": "طلب جديد · {number}",
 
   // ── Landing: stats strip ──────────────────────────────────────────────────
   "landing.stats.aria": "إحصائيات المنصة",
-  "landing.stats.cafes": "مقهى انضم إلينا",
+  "landing.stats.cafes": "مقهى ومطعم انضم إلينا",
   "landing.stats.orders": "طلب تمت معالجته",
   "landing.stats.uptime": "جاهزية الخدمة",
   "landing.stats.rating": "متوسط تقييم المشغلين",
 
   // ── Landing: features (Phase 2 showcase) ──────────────────────────────────
   "landing.features.eyebrow": "المميزات",
-  "landing.features.heading": "كل ما يحتاجه مقهاك، ولا شيء زائد عن الحاجة",
+  "landing.features.heading": "كل ما تحتاجه منشأتك الغذائية، ولا شيء زائد عن الحاجة",
   "landing.features.subheading":
-    "من أول إسبريسو إلى إقفال اليوم، يحافظ CafePulse على إيقاع مقهاك كاملًا.",
+    "من أول طلب في الصباح حتى إقفال اليوم، يحافظ CafePulse على إيقاع مقهاك أو مطعمك أو سناكك كاملًا.",
   "landing.features.qr.title": "طلب عبر رمز QR",
   "landing.features.qr.desc":
     "يمسح الضيوف رمز الطاولة ويطلبون مباشرة من هواتفهم — بلا طوابير ولا انتظار.",
@@ -205,23 +206,38 @@ const ar: Record<string, string> = {
 
   // ── Landing: how it works ─────────────────────────────────────────────────
   "landing.how.eyebrow": "كيف يعمل",
-  "landing.how.heading": "من التسجيل إلى التقديم في ثلاث خطوات",
-  "landing.how.step1.title": "أنشئ مساحة عملك",
+  "landing.how.heading": "من أول مسح للرمز إلى آخر إكرامية — رحلة واحدة متكاملة",
+  "landing.how.subheading":
+    "تتبّع المسار كاملًا: ضيفك يطلب من طاولته عبر رمز QR، ونقاط الولاء تتراكم تلقائيًا، وفريقك يدير الصالة والنُدُل والإكراميات — كل ذلك في نظام واحد سلس.",
+  "landing.how.guestLane": "رحلة الضيف",
+  "landing.how.guestLaneDesc": "من رمز الطاولة إلى المكافأة",
+  "landing.how.opsLane": "عملياتك",
+  "landing.how.opsLaneDesc": "من فتح الصالة إلى إقفال اليوم",
+  "landing.how.step1.title": "امسح واطلب من طاولتك",
   "landing.how.step1.desc":
-    "سجّل خلال أقل من دقيقة — لوحة تحكم مقهاك تأتي جاهزة ببيانات تجريبية للاستكشاف.",
-  "landing.how.step2.title": "اضبط قائمتك",
+    "يمسح الضيف رمز QR على طاولته فتفتح قائمة حية بثلاث لغات — يختار أصنافه، يضيف ملاحظاته، ويرسل الطلب من هاتفه مباشرة: بلا تطبيق، بلا طوابير، بلا انتظار.",
+  "landing.how.step2.title": "المطبخ يستلم فورًا",
   "landing.how.step2.desc":
-    "أضف المشروبات والمعجنات، وحدّد الأسعار، وبدّل التوافر مع مجريات اليوم.",
-  "landing.how.step3.title": "راقب النبض",
+    "يصل الطلب لحظيًا إلى شاشة المطبخ مع مؤقت لكل تذكرة، بينما يتابع الضيف حالة طلبه خطوة بخطوة — قيد التحضير، جاهز، ثم قُدّم.",
+  "landing.how.step3.title": "الولاء يتراكم تلقائيًا",
   "landing.how.step3.desc":
-    "قدّم لضيوفك وتابع الإيرادات والطلبات والأكثر مبيعًا لحظة بلحظة.",
+    "يسجّل الضيف برقم هاتفه، فتُحتسب نقاط كل فاتورة وفق مستوى عضويته (×1 حتى ×1.5)، ويستبدلها بمكافآت فورية عند طلبه التالي — والرصيد يتبع رقم الهاتف أينما ذهب.",
+  "landing.how.step4.title": "النُدُل يديرون الصالة",
+  "landing.how.step4.desc":
+    "يفتح النادل جلسة الطاولة بمسح رمزها، ويدخل الطلبات نيابة عن الضيوف الذين يفضلون الخدمة التقليدية — وكل طلب يُسجَّل باسم نادله للمساءلة التشغيلية.",
+  "landing.how.step5.title": "الإكراميات بإشراف كامل",
+  "landing.how.step5.desc":
+    "عند تسوية الفاتورة تُسجَّل الإكرامية وتُسند إلى نادلها — ويشرف المالك أو المدير على طلبات كل نادل وإكرامياته على مدار المناوبة، لحظة بلحظة.",
+  "landing.how.step6.title": "أقفل يومك بثقة",
+  "landing.how.step6.desc":
+    "سوِّ الفواتير بلمسة واحدة (نقدًا أو بطاقة أو إلكترونيًا)، اطبع الفواتير الحرارية، وشاهد الإيرادات والأكثر مبيعًا والهدر والهوامش لحظة بلحظة.",
 
   // ── Landing: CTA band ─────────────────────────────────────────────────────
-  "landing.cta.heading": "هل أنت مستعد لإدارة مقهاك عبر CafePulse؟",
+  "landing.cta.heading": "مقهى، مطعم، وجبات سريعة أو سناك — جاهز لإدارته عبر CafePulse؟",
   "landing.cta.sub": "أنشئ مساحة عمل وشاهد نبض عملك خلال دقائق معدودة.",
 
   // ── Landing: footer ───────────────────────────────────────────────────────
-  "landing.footer.tagline": "نظام التشغيل للمقاهي العصرية.",
+  "landing.footer.tagline": "نظام التشغيل الشامل لكل منشآت الأغذية.",
   "landing.footer.copyright": "© 2025 CafePulse. جميع الحقوق محفوظة.",
   "landing.footer.product": "المنتج",
   "landing.footer.company": "الشركة",
@@ -236,13 +252,13 @@ const ar: Record<string, string> = {
   // ── Auth ──────────────────────────────────────────────────────────────────
   "auth.backAria": "العودة إلى الصفحة الرئيسية لـ CafePulse",
   "auth.loginTitle": "أهلًا بعودتك",
-  "auth.registerTitle": "أنشئ مساحة عمل مقهاك",
-  "auth.loginDesc": "سجّل الدخول إلى لوحة CafePulse لتبقى على نبض مقهاك.",
+  "auth.registerTitle": "أنشئ مساحة عمل منشأتك",
+  "auth.loginDesc": "سجّل الدخول إلى لوحة CafePulse لتبقى على نبض منشأتك.",
   "auth.registerDesc":
     "ابدأ تجربة 14 يومًا. لوحة التحكم تأتي محمّلة مسبقًا ببيانات تجريبية للاستكشاف.",
   "auth.yourName": "اسمك",
   "auth.namePlaceholder": "مثال: مايا أوكافور",
-  "auth.cafeNamePlaceholder": "مثال: Brewhouse Coffee Lab",
+  "auth.cafeNamePlaceholder": "مثال: Brewhouse Lab · مطعم زيتون · سناك أطلس",
   "auth.emailPlaceholder": "you@yourcafe.com",
   "auth.passwordLoginPlaceholder": "كلمة المرور الخاصة بك",
   "auth.passwordRegisterPlaceholder": "8 أحرف على الأقل",
@@ -255,7 +271,7 @@ const ar: Record<string, string> = {
   "auth.newHere": "جديد على CafePulse؟",
   "auth.haveAccount": "لديك حساب بالفعل؟",
   "auth.goRegister": "ابدأ تجربتك المجانية",
-  "auth.footerTagline": "© 2025 CafePulse — نظام التشغيل للمقاهي العصرية.",
+  "auth.footerTagline": "© 2025 CafePulse — نظام التشغيل الشامل لكل منشآت الأغذية.",
 
   // ── Suspended workspace ───────────────────────────────────────────────────
   "suspended.title": "مساحة العمل موقوفة",
@@ -1695,6 +1711,7 @@ const ar: Record<string, string> = {
   "audit.action.loyaltySettingsUpdated": "تحديث إعدادات الولاء",
   "audit.action.loyaltyAdjusted": "تعديل نقاط يدوي",
   "audit.action.loyaltyRefunded": "استرجاع نقاط ولاء",
+  "audit.action.tipRecorded": "تسجيل إكرامية",
 
   // ── Subscription & 14-day trial (Cash Plus) ───────────────────────────────
   "admin.nav.payments": "المدفوعات",
@@ -1801,7 +1818,7 @@ const ar: Record<string, string> = {
   "landing.nav.contact": "اتصل بنا",
   "landing.hero.trialBadge": "14 يومًا مجانًا — بلا بطاقة بنكية",
   "landing.pricing.title": "استثمار يُعاد ثمنه من أول شهر",
-  "landing.pricing.subtitle": "نظام تشغيل متكامل للمقاهي قيمته {value} درهم — بعرض إطلاق: اشتراك {price} درهمًا فقط.",
+  "landing.pricing.subtitle": "نظام تشغيل متكامل لمنشآت الأغذية قيمته {value} درهم — بعرض إطلاق: اشتراك {price} درهمًا فقط.",
   "landing.pricing.valueLabel": "القيمة الكاملة للتطبيق",
   "landing.pricing.offerLabel": "اشتراك العرض النشط",
   "landing.pricing.month": "درهم / شهريًا",
@@ -1818,19 +1835,36 @@ const ar: Record<string, string> = {
   "landing.pricing.f4": "برنامج ولاء ومكافآت رقمي متكامل",
   "landing.pricing.f5": "فواتير حرارية ومخزون ووصفات دقيقة",
   "landing.pricing.f6": "دعم مباشر وتحديثات مستمرة مجانًا",
-  "landing.testimonials.title": "مقاهٍ تعمل بنبض CafePulse",
+  "landing.testimonials.title": "مقاهٍ ومطاعم ووجبات سريعة وسناكات تعمل بنبض CafePulse",
   "landing.testimonials.t1": "ركّبنا CafePulse في يوم واحد. قائمة QR بثلاث لغات وفّرت علينا وقت الكاشير، والتقارير المالية صارت بين يدي كل صباح قبل ما يبرد القهوة.",
-  "landing.testimonials.t2": "محرك الهدر وحده يستحق الاشتراك — عرفنا بالضبط وين نضيع وخفّضنا التكلفة أكثر من الربع في أول شهر.",
-  "landing.testimonials.t3": "الولاء الرقمي رجّع الزبائن القدام. الرصيد يتبع رقم الهاتف، والزبون يطلب من الطاولة بدون انتظار — تجربة راقية بمعنى الكلمة.",
+  "landing.testimonials.t2": "ندير مطعمًا كامل الخدمة بـ 48 مقعدًا. كل طبق يصل في وقته عبر شاشة المطبخ، والفواتير تتسوى بلمسة — الطاولات تدور أسرع ودخلنا زاد من أول شهر.",
+  "landing.testimonials.t3": "في الوجبات السريعة الثواني هي كل شيء. الطلب يتحرك من الشاشة إلى الشباك بلا ورق، ومحرك الهدر بيّن لنا وين نخسر — التكلفة نزلت أكثر من الربع في أول شهر.",
+  "landing.testimonials.t4": "الولاء الرقمي رجّع الزبائن القدام. الرصيد يتبع رقم الهاتف، والزبون يطلب من الطاولة بدون انتظار — تجربة راقية بمعنى الكلمة.",
   "landing.testimonials.r1": "مالكة مقهى — الدار البيضاء",
-  "landing.testimonials.r2": "مدير مقهى — الرباط",
-  "landing.testimonials.r3": "صاحبة سلسلة صغيرة — مراكش",
-  "landing.testimonials.subtitle": "أصحاب مقاهٍ حقيقيون يرون الفرق في العمل اليومي.",
+  "landing.testimonials.r2": "صاحب مطعم كامل الخدمة — الرباط",
+  "landing.testimonials.r3": "مدير وجبات سريعة — مراكش",
+  "landing.testimonials.r4": "صاحبة سناك بار — أكادير",
+  "landing.testimonials.subtitle": "أصحاب منشآت حقيقيون — مقاهٍ ومطاعم ووجبات سريعة وسناكات — يرون الفرق في العمل اليومي.",
   "landing.trialNote.title": "تجربة 14 يومًا — بلا مخاطر",
   "landing.trialNote.body": "كل المزايا مفتوحة، بلا بطاقة بنكية. جرّب اليوم، وفعّل اشتراكك بـ {price} درهمًا متى اقتنعت.",
   "landing.contactCta.title": "سؤال قبل البدء؟",
   "landing.contactCta.body": "فريقنا يجيب خلال ساعات — دعم تقني، فوترة، أو مساعدة في الإعداد.",
   "landing.contactCta.button": "اتصل بنا",
+
+  // ── Waiter tips (#55 — operational scope expansion) ───────────────────────
+  "tables.settleTipLabel": "الإكرامية (اختيارية)",
+  "tables.settleTipHint":
+    "تُسجّل عند التسوية وتُسند إلى نادلها — وتظهر في ملخص الإكراميات للمالك والمدير.",
+  "tables.settleTipTo": "إسناد الإكرامية إلى",
+  "tables.settleTipPick": "اختر النادل",
+  "tables.settleTipInvalid": "أدخل مبلغًا صحيحًا واختر النادل — أو اترك الحقل فارغًا لتسوية بلا إكرامية.",
+  "tables.settledTipToast": "سُجّلت إكرامية {amount} لـ {name}",
+  "waiter.tipsTitle": "إكرامياتي",
+  "waiter.tipsToday": "اليوم",
+  "waiter.tipsWeek": "آخر 7 أيام",
+  "waiter.tipsEmpty": "لا إكراميات مسجّلة بعد.",
+  "team.tipsToday": "إكراميات اليوم",
+  "team.tipsWeek": "آخر 7 أيام",
 
   // ── Contact Us page ────────────────────────────────────────────────────────
   "contact.title": "اتصل بنا",
@@ -1885,7 +1919,7 @@ const en: Record<string, string> = {
   "common.active": "Active",
   "common.deactivated": "Deactivated",
   "common.plan": "Plan",
-  "common.cafeName": "Café name",
+  "common.cafeName": "Business name",
   "common.ownerName": "Owner name",
   "common.ownerEmail": "Owner email",
   "common.adminPortal": "Admin Portal",
@@ -1943,11 +1977,11 @@ const en: Record<string, string> = {
 
   // ── Landing: hero ─────────────────────────────────────────────────────────
   "landing.hero.introAria": "Introduction",
-  "landing.hero.badge": "Phase 2 live · Multi-tenant platform",
-  "landing.hero.title1": "Every café.",
+  "landing.hero.badge": "The all-inclusive OS for food service",
+  "landing.hero.title1": "Every kitchen.",
   "landing.hero.title2": "One pulse.",
   "landing.hero.subtitle":
-    "CafePulse is the all-in-one management platform for modern cafés — menus, live orders, staff roles and revenue analytics in a single dashboard, built for single shops and multi-location teams alike.",
+    "CafePulse is the all-inclusive operating system for food service — cafés, full-service restaurants, fast food and snack bars alike: live QR menus, digital loyalty, staff roles and revenue analytics in a single dashboard, built for single venues and multi-location teams alike.",
   "landing.hero.ctaStart": "Start your free trial",
   "landing.hero.ctaDemo": "Try the live demo menu",
   "landing.hero.note": "No credit card required · 14-day trial · Cancel anytime",
@@ -1959,22 +1993,22 @@ const en: Record<string, string> = {
   "landing.hero.chartAria": "Bar chart of daily revenue for the last seven days",
   "landing.hero.recent": "Recent orders",
   "landing.hero.item1": "Flat white · Croissant",
-  "landing.hero.item2": "Cold brew · Banana bread",
-  "landing.hero.item3": "Cappuccino ×2",
+  "landing.hero.item2": "Chicken burger · Fries",
+  "landing.hero.item3": "Lamb tajine · Mint tea",
   "landing.hero.newOrder": "New order · {number}",
 
   // ── Landing: stats strip ──────────────────────────────────────────────────
   "landing.stats.aria": "Platform statistics",
-  "landing.stats.cafes": "cafés onboarded",
+  "landing.stats.cafes": "food venues onboarded",
   "landing.stats.orders": "orders processed",
   "landing.stats.uptime": "uptime",
   "landing.stats.rating": "operator rating",
 
   // ── Landing: features (Phase 2 showcase) ──────────────────────────────────
   "landing.features.eyebrow": "FEATURES",
-  "landing.features.heading": "Everything a café needs, nothing it doesn't",
+  "landing.features.heading": "Everything a food business needs, nothing it doesn't",
   "landing.features.subheading":
-    "From first espresso to end-of-day close, CafePulse keeps the whole operation in rhythm.",
+    "From the morning's first order to end-of-day close, CafePulse keeps cafés, restaurants, fast food and snack bars running in rhythm.",
   "landing.features.qr.title": "QR table ordering",
   "landing.features.qr.desc":
     "Guests scan the code on the table and order straight from their phones — no queues, no waiting.",
@@ -1996,23 +2030,38 @@ const en: Record<string, string> = {
 
   // ── Landing: how it works ─────────────────────────────────────────────────
   "landing.how.eyebrow": "HOW IT WORKS",
-  "landing.how.heading": "From signup to service in three steps",
-  "landing.how.step1.title": "Create your workspace",
+  "landing.how.heading": "From the first scan to the final tip — one seamless journey",
+  "landing.how.subheading":
+    "Follow the whole journey: guests ordering from their table by QR, loyalty points building themselves, and your team running the floor — waiters, oversight and tips included — all in one system.",
+  "landing.how.guestLane": "The guest journey",
+  "landing.how.guestLaneDesc": "From the table QR to the reward",
+  "landing.how.opsLane": "Your operations",
+  "landing.how.opsLaneDesc": "From opening the floor to closing the day",
+  "landing.how.step1.title": "Scan & order from the table",
   "landing.how.step1.desc":
-    "Sign up in under a minute — your café dashboard comes ready with sample data to explore.",
-  "landing.how.step2.title": "Tune your menu",
+    "Guests scan the QR code on their table and a live trilingual menu opens — they pick items, add notes and send the order straight from their phone: no app, no queues, no waiting.",
+  "landing.how.step2.title": "The kitchen fires instantly",
   "landing.how.step2.desc":
-    "Add drinks and pastries, set prices and toggle availability as the day unfolds.",
-  "landing.how.step3.title": "Watch the pulse",
+    "The order lands on the kitchen display in real time with a per-ticket timer, while the guest tracks every step — preparing, ready, served.",
+  "landing.how.step3.title": "Loyalty builds itself",
   "landing.how.step3.desc":
-    "Serve customers and track revenue, orders and top sellers as they happen.",
+    "Guests check in with their phone number; every settled bill earns points at their tier rate (×1 up to ×1.5) — redeemed instantly on their next order, and the balance follows the phone.",
+  "landing.how.step4.title": "Waiters run the floor",
+  "landing.how.step4.desc":
+    "Waiters open a table session by scanning its code and enter orders for guests who prefer classic service — every order attributed to its waiter for full accountability.",
+  "landing.how.step5.title": "Tips with full oversight",
+  "landing.how.step5.desc":
+    "At settlement the tip is recorded and attributed to its waiter — owners and managers oversee each waiter's orders and tips across the shift, in real time.",
+  "landing.how.step6.title": "Close the day with confidence",
+  "landing.how.step6.desc":
+    "Settle bills in one tap (cash, card or mobile), print thermal receipts, and watch revenue, top sellers, waste and margins live.",
 
   // ── Landing: CTA band ─────────────────────────────────────────────────────
-  "landing.cta.heading": "Ready to run your café on CafePulse?",
+  "landing.cta.heading": "Café, restaurant, fast food or snack bar — ready to run it on CafePulse?",
   "landing.cta.sub": "Spin up a workspace and see the pulse of your business in minutes.",
 
   // ── Landing: footer ───────────────────────────────────────────────────────
-  "landing.footer.tagline": "The operating system for modern cafés.",
+  "landing.footer.tagline": "The all-inclusive operating system for food service.",
   "landing.footer.copyright": "© 2025 CafePulse. All rights reserved.",
   "landing.footer.product": "Product",
   "landing.footer.company": "Company",
@@ -2027,13 +2076,13 @@ const en: Record<string, string> = {
   // ── Auth ──────────────────────────────────────────────────────────────────
   "auth.backAria": "Back to CafePulse home",
   "auth.loginTitle": "Welcome back",
-  "auth.registerTitle": "Create your café workspace",
-  "auth.loginDesc": "Sign in to your CafePulse dashboard to keep the pulse on your café.",
+  "auth.registerTitle": "Create your workspace",
+  "auth.loginDesc": "Sign in to your CafePulse dashboard to keep the pulse on your business.",
   "auth.registerDesc":
     "Start your 14-day trial. Your dashboard comes pre-loaded with sample data to explore.",
   "auth.yourName": "Your name",
   "auth.namePlaceholder": "e.g. Maya Okafor",
-  "auth.cafeNamePlaceholder": "e.g. Brewhouse Coffee Lab",
+  "auth.cafeNamePlaceholder": "e.g. Brewhouse Lab · Resto Zitoune · Snack Atlas",
   "auth.emailPlaceholder": "you@yourcafe.com",
   "auth.passwordLoginPlaceholder": "Your password",
   "auth.passwordRegisterPlaceholder": "At least 8 characters",
@@ -2046,7 +2095,7 @@ const en: Record<string, string> = {
   "auth.newHere": "New to CafePulse?",
   "auth.haveAccount": "Already have an account?",
   "auth.goRegister": "Start your free trial",
-  "auth.footerTagline": "© 2025 CafePulse — The operating system for modern cafés.",
+  "auth.footerTagline": "© 2025 CafePulse — The all-inclusive operating system for food service.",
 
   // ── Suspended workspace ───────────────────────────────────────────────────
   "suspended.title": "Workspace suspended",
@@ -3488,6 +3537,7 @@ const en: Record<string, string> = {
   "audit.action.loyaltySettingsUpdated": "Loyalty settings updated",
   "audit.action.loyaltyAdjusted": "Manual point adjustment",
   "audit.action.loyaltyRefunded": "Loyalty points refunded",
+  "audit.action.tipRecorded": "Tip recorded",
 
   // ── Subscription & 14-day trial (Cash Plus) ───────────────────────────────
   "admin.nav.payments": "Payments",
@@ -3593,7 +3643,7 @@ const en: Record<string, string> = {
   "landing.nav.contact": "Contact Us",
   "landing.hero.trialBadge": "14 days free — no credit card",
   "landing.pricing.title": "An investment that pays for itself in the first month",
-  "landing.pricing.subtitle": "A complete café operating system worth {value} MAD — launch offer: subscribe for just {price} MAD.",
+  "landing.pricing.subtitle": "A complete food-service operating system worth {value} MAD — launch offer: subscribe for just {price} MAD.",
   "landing.pricing.valueLabel": "Full application value",
   "landing.pricing.offerLabel": "Active offer subscription",
   "landing.pricing.month": "MAD / month",
@@ -3610,19 +3660,36 @@ const en: Record<string, string> = {
   "landing.pricing.f4": "Complete digital loyalty & rewards program",
   "landing.pricing.f5": "Thermal invoices, inventory and precise recipes",
   "landing.pricing.f6": "Direct support and continuous free updates",
-  "landing.testimonials.title": "Cafés running on the CafePulse beat",
+  "landing.testimonials.title": "Cafés, restaurants, fast food & snack bars running on the CafePulse beat",
   "landing.testimonials.t1": "We set CafePulse up in a single day. The trilingual QR menu saved our cashier hours, and the financial reports are in my hands every morning before the coffee cools.",
-  "landing.testimonials.t2": "The waste engine alone is worth the subscription — we finally see exactly where we lose, and we cut costs by more than a quarter in the first month.",
-  "landing.testimonials.t3": "The digital loyalty program brought regulars back. Balances follow the phone number, and customers order from the table without waiting — a premium experience, truly.",
+  "landing.testimonials.t2": "We run a 48-seat full-service restaurant. Every plate lands on time via the kitchen display, bills settle in one tap — tables turn faster and revenue grew from the first month.",
+  "landing.testimonials.t3": "In fast food, seconds are everything. Orders flow from the screen to the counter with zero paper, and the waste engine showed us exactly where we lose — costs dropped by more than a quarter in month one.",
+  "landing.testimonials.t4": "The digital loyalty program brought regulars back. Balances follow the phone number, and customers order from the table without waiting — a premium experience, truly.",
   "landing.testimonials.r1": "Café owner — Casablanca",
-  "landing.testimonials.r2": "Café manager — Rabat",
-  "landing.testimonials.r3": "Small-chain owner — Marrakech",
-  "landing.testimonials.subtitle": "Real café owners seeing the difference in daily operations.",
+  "landing.testimonials.r2": "Full-service restaurant owner — Rabat",
+  "landing.testimonials.r3": "Fast-food manager — Marrakech",
+  "landing.testimonials.r4": "Snack bar owner — Agadir",
+  "landing.testimonials.subtitle": "Real owners — cafés, restaurants, fast food and snack bars — seeing the difference in daily operations.",
   "landing.trialNote.title": "14-day trial — zero risk",
   "landing.trialNote.body": "Every feature unlocked, no credit card. Try it today, activate your {price} MAD subscription whenever you are convinced.",
   "landing.contactCta.title": "A question before starting?",
   "landing.contactCta.body": "Our team answers within hours — technical support, billing, or setup help.",
   "landing.contactCta.button": "Contact us",
+
+  // ── Waiter tips (#55 — operational scope expansion) ───────────────────────
+  "tables.settleTipLabel": "Tip (optional)",
+  "tables.settleTipHint":
+    "Recorded at settlement and attributed to its waiter — visible in the tips summary for owners and managers.",
+  "tables.settleTipTo": "Attribute the tip to",
+  "tables.settleTipPick": "Pick a waiter",
+  "tables.settleTipInvalid": "Enter a valid tip amount and pick a waiter — or leave the field empty to settle without a tip.",
+  "tables.settledTipToast": "Tip of {amount} recorded for {name}",
+  "waiter.tipsTitle": "My tips",
+  "waiter.tipsToday": "Today",
+  "waiter.tipsWeek": "Last 7 days",
+  "waiter.tipsEmpty": "No tips recorded yet.",
+  "team.tipsToday": "Tips today",
+  "team.tipsWeek": "Last 7 days",
 
   // ── Contact Us page ────────────────────────────────────────────────────────
   "contact.title": "Contact us",
@@ -3677,7 +3744,7 @@ const fr: Record<string, string> = {
   "common.active": "Actif",
   "common.deactivated": "Désactivé",
   "common.plan": "Offre",
-  "common.cafeName": "Nom du café",
+  "common.cafeName": "Nom de l'établissement",
   "common.ownerName": "Nom du propriétaire",
   "common.ownerEmail": "E-mail du propriétaire",
   "common.adminPortal": "Portail admin",
@@ -3735,11 +3802,11 @@ const fr: Record<string, string> = {
 
   // ── Landing: hero ─────────────────────────────────────────────────────────
   "landing.hero.introAria": "Introduction",
-  "landing.hero.badge": "Phase 2 en ligne · Plateforme multi-cafés",
-  "landing.hero.title1": "Chaque café.",
+  "landing.hero.badge": "Le système tout-inclus de la restauration",
+  "landing.hero.title1": "Chaque cuisine.",
   "landing.hero.title2": "Un seul pouls.",
   "landing.hero.subtitle":
-    "CafePulse est la plateforme de gestion tout-en-un des cafés modernes — menus, commandes en direct, rôles d'équipe et analyse des revenus dans un seul tableau de bord, pensée pour les cafés indépendants comme pour les groupes multi-établissements.",
+    "CafePulse est le système d'exploitation tout-inclus de la restauration — cafés, restaurants traditionnels, fast-foods et snacks : menus QR en direct, fidélité numérique, rôles d'équipe et analyse des revenus dans un seul tableau de bord, pensé pour les établissements indépendants comme pour les groupes multi-établissements.",
   "landing.hero.ctaStart": "Commencez votre essai gratuit",
   "landing.hero.ctaDemo": "Essayer le menu de démo en direct",
   "landing.hero.note": "Sans carte bancaire · Essai de 14 jours · Annulez à tout moment",
@@ -3751,22 +3818,22 @@ const fr: Record<string, string> = {
   "landing.hero.chartAria": "Graphique en barres du revenu quotidien des sept derniers jours",
   "landing.hero.recent": "Dernières commandes",
   "landing.hero.item1": "Flat white · Croissant",
-  "landing.hero.item2": "Cold brew · Gâteau à la banane",
-  "landing.hero.item3": "Cappuccino ×2",
+  "landing.hero.item2": "Burger poulet · Frites",
+  "landing.hero.item3": "Tajine d'agneau · Thé à la menthe",
   "landing.hero.newOrder": "Nouvelle commande · {number}",
 
   // ── Landing: stats strip ──────────────────────────────────────────────────
   "landing.stats.aria": "Statistiques de la plateforme",
-  "landing.stats.cafes": "cafés inscrits",
+  "landing.stats.cafes": "établissements inscrits",
   "landing.stats.orders": "commandes traitées",
   "landing.stats.uptime": "de disponibilité",
   "landing.stats.rating": "note des exploitants",
 
   // ── Landing: features (Phase 2 showcase) ──────────────────────────────────
   "landing.features.eyebrow": "FONCTIONNALITÉS",
-  "landing.features.heading": "Tout ce qu'il faut à un café, rien de superflu",
+  "landing.features.heading": "Tout ce qu'il faut à votre établissement, rien de superflu",
   "landing.features.subheading":
-    "Du premier expresso à la clôture du soir, CafePulse garde toute l'opération en rythme.",
+    "De la première commande du matin à la clôture du soir, CafePulse garde cafés, restaurants, fast-foods et snacks en rythme.",
   "landing.features.qr.title": "Commande par QR code",
   "landing.features.qr.desc":
     "Les clients scannent le code de la table et commandent depuis leur téléphone — sans file ni attente.",
@@ -3788,24 +3855,39 @@ const fr: Record<string, string> = {
 
   // ── Landing: how it works ─────────────────────────────────────────────────
   "landing.how.eyebrow": "COMMENT ÇA MARCHE",
-  "landing.how.heading": "De l'inscription au service en trois étapes",
-  "landing.how.step1.title": "Créez votre espace",
+  "landing.how.heading": "Du premier scan au dernier pourboire — un parcours sans couture",
+  "landing.how.subheading":
+    "Suivez tout le parcours : vos clients commandent à table par QR, les points de fidélité s'accumulent tout seuls, et votre équipe pilote la salle — serveurs, supervision et pourboires compris — dans un seul système.",
+  "landing.how.guestLane": "Le parcours client",
+  "landing.how.guestLaneDesc": "Du QR de la table à la récompense",
+  "landing.how.opsLane": "Vos opérations",
+  "landing.how.opsLaneDesc": "De l'ouverture à la clôture",
+  "landing.how.step1.title": "Scanner et commander à table",
   "landing.how.step1.desc":
-    "Inscrivez-vous en moins d'une minute — votre tableau de bord arrive préchargé de données de démonstration.",
-  "landing.how.step2.title": "Réglez votre menu",
+    "Le client scanne le QR code de sa table et un menu trilingue en direct s'ouvre — il choisit, annote et envoie la commande depuis son téléphone : sans appli, sans file, sans attente.",
+  "landing.how.step2.title": "La cuisine encaisse aussitôt",
   "landing.how.step2.desc":
-    "Ajoutez boissons et pâtisseries, fixez les prix et ajustez la disponibilité au fil de la journée.",
-  "landing.how.step3.title": "Suivez le pouls",
+    "La commande arrive en temps réel sur l'écran cuisine avec un minuteur par ticket, tandis que le client suit chaque étape — en préparation, prête, servie.",
+  "landing.how.step3.title": "La fidélité s'accumule seule",
   "landing.how.step3.desc":
-    "Servez vos clients et suivez revenus, commandes et meilleures ventes en temps réel.",
+    "Le client s'enregistre avec son numéro de téléphone ; chaque addition réglée rapporte des points selon son palier (×1 à ×1.5) — échangeables instantanément à la prochaine commande, et le solde suit le téléphone.",
+  "landing.how.step4.title": "Les serveurs pilotent la salle",
+  "landing.how.step4.desc":
+    "Le serveur ouvre la session de table en scannant son code et saisit les commandes pour les clients qui préfèrent le service classique — chaque commande est attribuée à son serveur.",
+  "landing.how.step5.title": "Des pourboires sous supervision",
+  "landing.how.step5.desc":
+    "Au règlement, le pourboire est enregistré et attribué à son serveur — propriétaires et gérants supervisent les commandes et les pourboires de chaque serveur pendant le service, en temps réel.",
+  "landing.how.step6.title": "Clôturez la journée en confiance",
+  "landing.how.step6.desc":
+    "Réglez les additions en un geste (espèces, carte ou mobile), imprimez les tickets thermiques, et suivez revenus, meilleures ventes, gaspillage et marges en direct.",
 
   // ── Landing: CTA band ─────────────────────────────────────────────────────
-  "landing.cta.heading": "Prêt à gérer votre café avec CafePulse ?",
+  "landing.cta.heading": "Café, restaurant, fast-food ou snack — prêt à le gérer avec CafePulse ?",
   "landing.cta.sub":
     "Créez un espace et visualisez le pouls de votre activité en quelques minutes.",
 
   // ── Landing: footer ───────────────────────────────────────────────────────
-  "landing.footer.tagline": "Le système d'exploitation des cafés modernes.",
+  "landing.footer.tagline": "Le système d'exploitation tout-inclus de la restauration.",
   "landing.footer.copyright": "© 2025 CafePulse. Tous droits réservés.",
   "landing.footer.product": "Produit",
   "landing.footer.company": "Entreprise",
@@ -3820,14 +3902,14 @@ const fr: Record<string, string> = {
   // ── Auth ──────────────────────────────────────────────────────────────────
   "auth.backAria": "Retour à l'accueil CafePulse",
   "auth.loginTitle": "Content de vous revoir",
-  "auth.registerTitle": "Créez l'espace de votre café",
+  "auth.registerTitle": "Créez votre espace",
   "auth.loginDesc":
-    "Connectez-vous à votre tableau de bord CafePulse pour garder le pouls de votre café.",
+    "Connectez-vous à votre tableau de bord CafePulse pour garder le pouls de votre établissement.",
   "auth.registerDesc":
     "Commencez votre essai de 14 jours. Votre tableau de bord arrive prérempli de données de démonstration.",
   "auth.yourName": "Votre nom",
   "auth.namePlaceholder": "ex. Maya Okafor",
-  "auth.cafeNamePlaceholder": "ex. Brewhouse Coffee Lab",
+  "auth.cafeNamePlaceholder": "ex. Brewhouse Lab · Resto Zitoune · Snack Atlas",
   "auth.emailPlaceholder": "you@yourcafe.com",
   "auth.passwordLoginPlaceholder": "Votre mot de passe",
   "auth.passwordRegisterPlaceholder": "Au moins 8 caractères",
@@ -3840,7 +3922,7 @@ const fr: Record<string, string> = {
   "auth.newHere": "Nouveau sur CafePulse ?",
   "auth.haveAccount": "Vous avez déjà un compte ?",
   "auth.goRegister": "Commencez votre essai gratuit",
-  "auth.footerTagline": "© 2025 CafePulse — Le système d'exploitation des cafés modernes.",
+  "auth.footerTagline": "© 2025 CafePulse — Le système d'exploitation tout-inclus de la restauration.",
 
   // ── Suspended workspace ───────────────────────────────────────────────────
   "suspended.title": "Espace suspendu",
@@ -5284,6 +5366,7 @@ const fr: Record<string, string> = {
   "audit.action.loyaltySettingsUpdated": "Paramètres fidélité mis à jour",
   "audit.action.loyaltyAdjusted": "Ajustement manuel de points",
   "audit.action.loyaltyRefunded": "Points fidélité remboursés",
+  "audit.action.tipRecorded": "Pourboire enregistré",
 
   // ── Subscription & 14-day trial (Cash Plus) ───────────────────────────────
   "admin.nav.payments": "Paiements",
@@ -5389,7 +5472,7 @@ const fr: Record<string, string> = {
   "landing.nav.contact": "Contactez-nous",
   "landing.hero.trialBadge": "14 jours gratuits — sans carte bancaire",
   "landing.pricing.title": "Un investissement rentabilisé dès le premier mois",
-  "landing.pricing.subtitle": "Un système d'exploitation complet pour cafés d'une valeur de {value} MAD — offre de lancement : abonnement à seulement {price} MAD.",
+  "landing.pricing.subtitle": "Un système d'exploitation complet pour la restauration d'une valeur de {value} MAD — offre de lancement : abonnement à seulement {price} MAD.",
   "landing.pricing.valueLabel": "Valeur complète de l'application",
   "landing.pricing.offerLabel": "Abonnement offre active",
   "landing.pricing.month": "MAD / mois",
@@ -5406,19 +5489,36 @@ const fr: Record<string, string> = {
   "landing.pricing.f4": "Programme de fidélité et récompenses numérique complet",
   "landing.pricing.f5": "Factures thermiques, inventaire et recettes précises",
   "landing.pricing.f6": "Support direct et mises à jour continues gratuites",
-  "landing.testimonials.title": "Des cafés qui battent au rythme CafePulse",
+  "landing.testimonials.title": "Cafés, restaurants, fast-foods et snacks qui battent au rythme CafePulse",
   "landing.testimonials.t1": "Nous avons installé CafePulse en une seule journée. Le menu QR trilingue a fait gagner des heures à notre caissier, et les rapports financiers sont dans ma poche chaque matin avant que le café ne refroidisse.",
-  "landing.testimonials.t2": "Le moteur de gaspillage vaut à lui seul l'abonnement — nous voyons enfin où nous perdons, et nous avons réduit les coûts de plus d'un quart dès le premier mois.",
-  "landing.testimonials.t3": "Le programme de fidélité numérique a fait revenir les habitués. Le solde suit le numéro de téléphone, et les clients commandent à table sans attendre — une expérience premium, vraiment.",
+  "landing.testimonials.t2": "Nous gérons un restaurant traditionnel de 48 couverts. Chaque plat arrive à l'heure grâce à l'écran cuisine, les additions se règlent en un geste — les tables tournent plus vite et le chiffre a grandi dès le premier mois.",
+  "landing.testimonials.t3": "En fast-food, chaque seconde compte. Les commandes passent de l'écran au comptoir sans papier, et le moteur de gaspillage nous a montré où nous perdions — les coûts ont chuté de plus d'un quart dès le premier mois.",
+  "landing.testimonials.t4": "Le programme de fidélité numérique a fait revenir les habitués. Le solde suit le numéro de téléphone, et les clients commandent à table sans attendre — une expérience premium, vraiment.",
   "landing.testimonials.r1": "Propriétaire de café — Casablanca",
-  "landing.testimonials.r2": "Gérant de café — Rabat",
-  "landing.testimonials.r3": "Propriétaire de petite chaîne — Marrakech",
-  "landing.testimonials.subtitle": "De vrais propriétaires de cafés qui voient la différence au quotidien.",
+  "landing.testimonials.r2": "Propriétaire de restaurant traditionnel — Rabat",
+  "landing.testimonials.r3": "Gérant de fast-food — Marrakech",
+  "landing.testimonials.r4": "Propriétaire de snack — Agadir",
+  "landing.testimonials.subtitle": "De vrais propriétaires — cafés, restaurants, fast-foods et snacks — qui voient la différence au quotidien.",
   "landing.trialNote.title": "Essai de 14 jours — sans risque",
   "landing.trialNote.body": "Toutes les fonctions débloquées, sans carte bancaire. Essayez aujourd'hui, activez votre abonnement à {price} MAD quand vous êtes convaincu.",
   "landing.contactCta.title": "Une question avant de commencer ?",
   "landing.contactCta.body": "Notre équipe répond en quelques heures — support technique, facturation ou aide à l'installation.",
   "landing.contactCta.button": "Contactez-nous",
+
+  // ── Waiter tips (#55 — operational scope expansion) ───────────────────────
+  "tables.settleTipLabel": "Pourboire (facultatif)",
+  "tables.settleTipHint":
+    "Enregistré au règlement et attribué à son serveur — visible dans le résumé des pourboires pour propriétaires et gérants.",
+  "tables.settleTipTo": "Attribuer le pourboire à",
+  "tables.settleTipPick": "Choisir un serveur",
+  "tables.settleTipInvalid": "Saisissez un montant valide et choisissez un serveur — ou laissez le champ vide pour régler sans pourboire.",
+  "tables.settledTipToast": "Pourboire de {amount} enregistré pour {name}",
+  "waiter.tipsTitle": "Mes pourboires",
+  "waiter.tipsToday": "Aujourd'hui",
+  "waiter.tipsWeek": "7 derniers jours",
+  "waiter.tipsEmpty": "Aucun pourboire enregistré pour le moment.",
+  "team.tipsToday": "Pourboires du jour",
+  "team.tipsWeek": "7 derniers jours",
 
   // ── Contact Us page ────────────────────────────────────────────────────────
   "contact.title": "Contactez-nous",

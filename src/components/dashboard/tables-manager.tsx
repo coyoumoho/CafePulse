@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BadgeCheck,
+  Coins,
   Copy,
   Download,
   Gift,
@@ -47,6 +48,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -70,6 +78,7 @@ import type {
   TableBillDTO,
   TableDTO,
   TenantSettingsDTO,
+  TipWaiterPick,
 } from "@/lib/types";
 
 /** Small 80mm thermal ticket for a single table QR (printed via printHtml). */
@@ -114,6 +123,7 @@ function buildQrTicketHtml(table: TableDTO, cafeName: string, lang: Lang, labels
 export function TablesManager() {
   const { t, lang, pick } = useI18n();
   const role = useAuthStore((s) => s.user?.role);
+  const userId = useAuthStore((s) => s.user?.id);
   const tenant = useAuthStore((s) => s.tenant);
   const canWrite = can(role, "tables:write");
   const canSettle = can(role, "orders:settle");
@@ -150,6 +160,23 @@ export function TablesManager() {
   const [settling, setSettling] = useState<TableDTO | null>(null);
   const [settlingBusy, setSettlingBusy] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+  // #55 — tip at settlement: free-text amount + the waiter it goes to.
+  const [tipAmount, setTipAmount] = useState("");
+  const [tipToUserId, setTipToUserId] = useState("");
+  const [waiters, setWaiters] = useState<TipWaiterPick[]>([]);
+
+  /* #55 — waiter picks for tip attribution (settlers: OWNER + MANAGER). */
+  useEffect(() => {
+    if (!canSettle) return;
+    let cancelled = false;
+    void (async () => {
+      const res = await apiGet<{ waiters: TipWaiterPick[] }>("/api/tenant/tips");
+      if (!cancelled && res.ok && res.data) setWaiters(res.data.waiters);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canSettle]);
 
   /** Fetches the table's REAL-TIME itemized bill from the database. */
   const fetchBill = useCallback(
@@ -349,10 +376,25 @@ export function TablesManager() {
   async function confirmSettle() {
     if (!settling) return;
     const target = settling;
+    // #55 — tip parsing: empty = no tip; a positive amount requires a waiter.
+    const tipRaw = tipAmount.trim();
+    const tipVal = tipRaw === "" ? 0 : Number(tipRaw);
+    const hasOrders = (bill?.orders.length ?? 0) > 0;
+    if (tipVal !== 0 && (!Number.isFinite(tipVal) || tipVal < 0)) {
+      toast.error(t("tables.settleTipInvalid"));
+      return;
+    }
+    if (tipVal > 0 && hasOrders && !tipToUserId) {
+      toast.error(t("tables.settleTipInvalid"));
+      return;
+    }
     setSettling(null);
     setSettlingBusy(true);
     const res = await apiPost<SettleTableResult>(`/api/tenant/tables/${target.id}/settle`, {
       paymentMethod,
+      ...(tipVal > 0 && hasOrders
+        ? { tipAmount: Math.round(tipVal * 100) / 100, tipToUserId }
+        : {}),
     });
     setSettlingBusy(false);
     if (res.ok && res.data) {
@@ -360,6 +402,15 @@ export function TablesManager() {
         toast.success(
           t("tables.settledToast", { number: target.number, count: res.data.settledOrders })
         );
+        // #55 — the tip recorded with this settlement.
+        if (res.data.tip) {
+          toast.success(
+            t("tables.settledTipToast", {
+              amount: formatMoney(res.data.tip.amount, currency, lang),
+              name: res.data.tip.waiterName,
+            })
+          );
+        }
         // Phase 8 — points the checked-in loyalty member just earned.
         if (res.data.loyaltyAccrual) {
           toast.success(
@@ -896,6 +947,10 @@ export function TablesManager() {
                     disabled={settlingBusy}
                     onClick={() => {
                       setPaymentMethod("CASH");
+                      setTipAmount("");
+                      setTipToUserId(
+                        userId && waiters.some((w) => w.id === userId) ? userId : ""
+                      );
                       setSettling(billDialogTable);
                     }}
                   >
@@ -912,6 +967,8 @@ export function TablesManager() {
                     className="gap-2"
                     disabled={settlingBusy}
                     onClick={() => {
+                      setTipAmount("");
+                      setTipToUserId("");
                       setSettling(billDialogTable);
                     }}
                   >
@@ -964,6 +1021,47 @@ export function TablesManager() {
                   </Label>
                 ))}
               </RadioGroup>
+              {/* #55 — optional tip, attributed to the waiter who served the sitting. */}
+              <div className="space-y-2.5 pt-1">
+                <div>
+                  <Label htmlFor="settle-tip-amount" className="text-sm font-medium">
+                    <span className="flex items-center gap-1.5">
+                      <Coins
+                        className="size-3.5 text-amber-600 dark:text-amber-400"
+                        aria-hidden="true"
+                      />
+                      {t("tables.settleTipLabel")}
+                    </span>
+                  </Label>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {t("tables.settleTipHint")}
+                  </p>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <Input
+                    id="settle-tip-amount"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.5"
+                    placeholder="0.00"
+                    value={tipAmount}
+                    onChange={(e) => setTipAmount(e.target.value)}
+                  />
+                  <Select value={tipToUserId} onValueChange={setTipToUserId}>
+                    <SelectTrigger id="settle-tip-waiter" aria-label={t("tables.settleTipTo")}>
+                      <SelectValue placeholder={t("tables.settleTipPick")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {waiters.map((w) => (
+                        <SelectItem key={w.id} value={w.id}>
+                          {w.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
             </div>
           ) : null}
           <AlertDialogFooter>
