@@ -5,6 +5,7 @@ import { withAuth } from "@/lib/rbac";
 import { can } from "@/lib/permissions";
 import { broadcast } from "@/lib/realtime";
 import { notifyRoles } from "@/lib/notifications";
+import { logAudit } from "@/lib/audit";
 import { toOrderDTO } from "@/lib/dto";
 import { closeSessionIfDrained } from "@/lib/table-session";
 import { ORDER_STATUSES, PAYMENT_METHODS, type OrderDTO } from "@/lib/types";
@@ -82,7 +83,64 @@ export const PATCH = withAuth<{ id: string }>(
         if (!ORDER_STATUSES.includes(status as (typeof ORDER_STATUSES)[number])) {
           return jsonError("Invalid order status.", 400);
         }
-        await db.order.update({ where: { id }, data: { status } });
+        if (status === "CANCELLED") {
+          // Loyalty Integration — refund the burned points when a redeemed
+          // order is cancelled. The redemption deducted the member's points
+          // at checkout (atomic anti-double-spend), but a cancelled order
+          // never settles, so the deduction only sticks when payment does —
+          // the points go back to the wallet, with a matching ledger row.
+          // The updateMany matches ONLY a not-yet-cancelled order, so the
+          // status transition itself is the once-only refund guard (a
+          // repeated CANCELLED call can never refund twice).
+          const refund = await db.$transaction(async (tx) => {
+            const transitioned = await tx.order.updateMany({
+              where: { id, status: { not: "CANCELLED" } },
+              data: { status: "CANCELLED" },
+            });
+            if (transitioned.count !== 1) {
+              return { refunded: false } as const;
+            }
+            if (!order.loyaltyUserId || order.loyaltyPointsSpent <= 0) {
+              return { refunded: false } as const;
+            }
+            await tx.user.update({
+              where: { id: order.loyaltyUserId },
+              data: { loyaltyPoints: { increment: order.loyaltyPointsSpent } },
+            });
+            await tx.loyaltyTransaction.create({
+              data: {
+                tenantId: order.tenantId,
+                userId: order.loyaltyUserId,
+                kind: "ADJUSTMENT",
+                points: order.loyaltyPointsSpent,
+                orderNumber: order.orderNumber,
+                rewardId: order.loyaltyRewardId,
+                rewardName: order.loyaltyRewardName,
+                note: `Order #${order.orderNumber} cancelled — ${order.loyaltyPointsSpent} points refunded to the wallet.`,
+              },
+            });
+            return { refunded: true } as const;
+          });
+          if (refund.refunded) {
+            await logAudit({
+              actorEmail: ctx.user.email,
+              actorName: ctx.user.name,
+              action: "LOYALTY_REFUNDED",
+              targetType: "loyalty",
+              targetName: `Order #${order.orderNumber} · ${order.loyaltyRewardName ?? "reward"}`,
+              details: JSON.stringify({
+                tenantId: ctx.tenantId,
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                memberId: order.loyaltyUserId,
+                pointsRefunded: order.loyaltyPointsSpent,
+                discountReversed: order.loyaltyDiscount,
+              }),
+            });
+          }
+        } else {
+          await db.order.update({ where: { id }, data: { status } });
+        }
       }
 
       const fresh = await loadOwnedOrder(id, ctx.tenantId);
