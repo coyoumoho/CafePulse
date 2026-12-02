@@ -20,35 +20,37 @@ node_modules
 # production
 /build
 
+# database
+*.db
+*.db-journal
+*.sqlite
+*.sqlite-journal
+
 # misc
 .DS_Store
 *.pem
+local-*
+.claude
+.z-ai-config
+prompt
 
-# debug
+# debug & logs
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+*.log
 
-# env files (can opt-in for committing if needed)
+# env files
 .env*
+!.env.example
 
 # vercel
 .vercel
 
-
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-local-*
-.claude
-.z-ai-config
-*.log
-dev.log
-dev.out.log
-test
-prompt
 
-server.log
-# Skills directory
+# skills directory
 /skills/
