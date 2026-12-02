@@ -51,6 +51,7 @@ import { useI18n } from "@/lib/i18n";
 import { initials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { NotificationBell } from "@/components/notifications/notification-bell";
+import { SubscriptionGate } from "@/components/dashboard/trial-banner";
 import type { LucideIcon } from "lucide-react";
 
 function NavItem({
@@ -263,6 +264,7 @@ export function DashboardShell({ route, navigate }: { route: string; navigate: (
 
         <main className="custom-scrollbar flex-1 overflow-y-auto print:h-auto print:overflow-visible">
           <div className="mx-auto w-full max-w-6xl p-4 sm:p-6 lg:p-8">
+            <SubscriptionGate onContact={() => navigate("contact")}>
             {route === "dashboard/analytics" ? (
               <AnalyticsView />
             ) : route === "dashboard/reports" ? (
@@ -294,6 +296,7 @@ export function DashboardShell({ route, navigate }: { route: string; navigate: (
             ) : (
               <Overview />
             )}
+            </SubscriptionGate>
           </div>
         </main>
       </div>

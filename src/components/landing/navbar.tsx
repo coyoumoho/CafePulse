@@ -21,6 +21,7 @@ import { useI18n } from "@/lib/i18n"
 const NAV_LINKS = [
   { labelKey: "landing.nav.features", href: "#features" },
   { labelKey: "landing.nav.how", href: "#how-it-works" },
+  { labelKey: "landing.nav.pricing", href: "#pricing" },
 ] as const
 
 export function CafePulseLogo({ className }: { className?: string }) {
@@ -39,9 +40,11 @@ export function CafePulseLogo({ className }: { className?: string }) {
 export function LandingNavbar({
   onLogin,
   onRegister,
+  onContact,
 }: {
   onLogin: () => void
   onRegister: () => void
+  onContact: () => void
 }) {
   const [open, setOpen] = React.useState(false)
   const { t, isRTL } = useI18n()
@@ -71,6 +74,9 @@ export function LandingNavbar({
         <div className="hidden items-center gap-2 md:flex">
           <LanguageSwitcher buttonVariant="ghost" />
           <ThemeToggle variant="ghost" />
+          <Button variant="ghost" onClick={onContact}>
+            {t("landing.nav.contact")}
+          </Button>
           <Button variant="ghost" onClick={onLogin}>
             {t("common.signIn")}
           </Button>
@@ -111,6 +117,16 @@ export function LandingNavbar({
                     {t(link.labelKey)}
                   </a>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    onContact()
+                  }}
+                  className="rounded-md px-3 py-2.5 text-start text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                >
+                  {t("landing.nav.contact")}
+                </button>
               </nav>
               <SheetFooter className="border-t">
                 <Button

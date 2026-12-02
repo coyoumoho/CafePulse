@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, setAuthCookies, signAccessToken, issueRefreshToken, toAuthUser, toTenantInfo, jsonError } from "@/lib/auth";
 import { ensureSeeded, seedTenantStarterData } from "@/lib/seed";
+import { TRIAL_DAYS } from "@/lib/subscription";
 import type { RegisterPayload } from "@/lib/types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -52,9 +53,14 @@ export async function POST(req: NextRequest) {
       slug = `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
     }
 
+    // Every NEW sign-up gets the clean 14-day free trial window — the
+    // explicit trialEndsAt drives the dashboard countdown, the expiring
+    // notification sweep and the upgrade flow.
+    const trialEndsAt = new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
+
     const user = await db.$transaction(async (tx) => {
       const tenant = await tx.tenant.create({
-        data: { name: cafeName, slug, status: "TRIAL", plan: "FREE" },
+        data: { name: cafeName, slug, status: "TRIAL", plan: "FREE", trialEndsAt },
       });
       return tx.user.create({
         data: {

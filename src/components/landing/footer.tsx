@@ -9,21 +9,16 @@ import { useI18n } from "@/lib/i18n"
 const PRODUCT_LINKS = [
   { labelKey: "landing.nav.features", href: "#features" },
   { labelKey: "landing.nav.how", href: "#how-it-works" },
-] as const
-
-const PRODUCT_PLACEHOLDERS = [
-  { labelKey: "landing.footer.pricing" },
-  { labelKey: "landing.footer.roadmap" },
+  { labelKey: "landing.nav.pricing", href: "#pricing" },
 ] as const
 
 const COMPANY_LINKS = [
   { labelKey: "landing.footer.about" },
   { labelKey: "landing.footer.blog" },
   { labelKey: "landing.footer.careers" },
-  { labelKey: "landing.footer.contact" },
 ] as const
 
-export function LandingFooter() {
+export function LandingFooter({ onContact }: { onContact: () => void }) {
   const { t } = useI18n()
 
   return (
@@ -55,13 +50,14 @@ export function LandingFooter() {
                   </a>
                 </li>
               ))}
-              {PRODUCT_PLACEHOLDERS.map((link) => (
-                <li key={link.labelKey}>
-                  <span className="cursor-default text-sm text-muted-foreground/60">
-                    {t(link.labelKey)}
-                  </span>
-                </li>
-              ))}
+              <li>
+                <a
+                  href="#pricing"
+                  className="text-sm text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {t("landing.footer.pricing")}
+                </a>
+              </li>
             </ul>
           </nav>
 
@@ -76,6 +72,15 @@ export function LandingFooter() {
                   </span>
                 </li>
               ))}
+              <li>
+                <button
+                  type="button"
+                  onClick={onContact}
+                  className="text-sm font-medium text-foreground transition-colors hover:text-primary"
+                >
+                  {t("landing.footer.contact")}
+                </button>
+              </li>
             </ul>
           </nav>
 

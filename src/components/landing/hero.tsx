@@ -1,7 +1,7 @@
 "use client"
 
 import { motion } from "framer-motion"
-import { ArrowRight, ClipboardList, QrCode, Sparkles, TrendingUp } from "lucide-react"
+import { ArrowRight, ClipboardList, QrCode, ShieldCheck, Sparkles, TrendingUp, Wallet } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -53,9 +53,11 @@ function MiniStat({
 export function LandingHero({
   onLogin,
   onRegister,
+  onSubscribe,
 }: {
   onLogin: () => void
   onRegister: () => void
+  onSubscribe: () => void
 }) {
   const { t, lang, locale } = useI18n()
 
@@ -116,6 +118,20 @@ export function LandingHero({
           <p className="mt-4 text-sm text-muted-foreground">
             {t("landing.hero.note")}
           </p>
+          <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <ShieldCheck className="size-3.5" aria-hidden="true" />
+              {t("landing.hero.trialBadge")}
+            </span>
+            <button
+              type="button"
+              onClick={onSubscribe}
+              className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-1 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-500/10 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-400"
+            >
+              <Wallet className="size-3.5" aria-hidden="true" />
+              {t("landing.pricing.ctaSubscribe")} — 149 MAD
+            </button>
+          </div>
         </motion.div>
 
         {/* Product mock */}

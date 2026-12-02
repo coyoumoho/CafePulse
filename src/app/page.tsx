@@ -15,6 +15,7 @@ import { LandingPage } from "@/components/landing";
 import { AuthScreen } from "@/components/auth/auth-screen";
 import { SuspendedScreen } from "@/components/auth/suspended-screen";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
+import { ContactView } from "@/components/contact/contact-view";
 import { CustomerMenuView } from "@/components/customer/customer-menu-view";
 import { KitchenDisplay } from "@/components/kitchen/kitchen-display";
 import { NotificationProvider } from "@/components/notifications/notification-provider";
@@ -121,6 +122,10 @@ export default function Home() {
     // Live kitchen display — handles its own login (guests land on a compact
     // sign-in card and stay on `kitchen` after signing in).
     content = <KitchenDisplay navigate={navigate} />;
+  } else if (route === "contact") {
+    // "Contact Us" — reachable by guests AND signed-in staff (support
+    // routing never depends on being signed out).
+    content = <ContactView onBack={() => navigate("")} />;
   } else if (user?.role === "SUPER_ADMIN") {
     // The platform Super Admin uses the dedicated hidden portal instead of the café app.
     content = <SuperAdminHome />;
@@ -150,7 +155,13 @@ export default function Home() {
     );
   } else {
     // Guests
-    content = <LandingPage onLogin={() => navigate("login")} onRegister={() => navigate("register")} />;
+    content = (
+      <LandingPage
+        onLogin={() => navigate("login")}
+        onRegister={() => navigate("register")}
+        onContact={() => navigate("contact")}
+      />
+    );
   }
 
   return (

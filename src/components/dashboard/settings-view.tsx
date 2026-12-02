@@ -25,6 +25,7 @@ import { Switch } from "@/components/ui/switch";
 import { Bell } from "lucide-react";
 import { RefreshButton } from "@/components/shared/refresh-button";
 import { AccountSecurityCard } from "@/components/settings/account-security-card";
+import { SubscriptionCard } from "@/components/settings/subscription-card";
 import { WorkspaceResetCard } from "@/components/settings/workspace-reset-card";
 import { apiPatch } from "@/lib/api";
 import { useApiData } from "@/lib/use-api-data";
@@ -339,6 +340,9 @@ export function SettingsView() {
           ) : null}
         </form>
       )}
+
+      {/* ── subscription & 14-day trial (Cash Plus) — owner only ──────── */}
+      {isOwner ? <SubscriptionCard /> : null}
 
       {/* ── account security (Task 48) — owners & managers ─────────────── */}
       {canManagePassword ? <AccountSecurityCard /> : null}

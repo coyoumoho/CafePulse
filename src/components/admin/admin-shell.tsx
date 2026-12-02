@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Building2, ExternalLink, LayoutDashboard, LogOut, Menu as MenuIcon, ScrollText } from "lucide-react";
+import { Building2, ExternalLink, HandCoins, LayoutDashboard, LogOut, Menu as MenuIcon, MessageSquareText, ScrollText } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -12,13 +12,15 @@ import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { AdminOverview } from "@/components/admin/admin-overview";
 import { TenantsTable } from "@/components/admin/tenants-table";
 import { AuditLogView } from "@/components/admin/audit-log-view";
+import { PaymentsTable } from "@/components/admin/payments-table";
+import { MessagesInbox } from "@/components/admin/messages-inbox";
 import { useAuthStore } from "@/store/auth";
 import { useI18n } from "@/lib/i18n";
 import { initials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { LucideIcon } from "lucide-react";
 
-export type AdminView = "overview" | "tenants" | "audit";
+export type AdminView = "overview" | "tenants" | "payments" | "messages" | "audit";
 
 function AdminSidebarContent({ view, setView, onNavigate }: { view: AdminView; setView: (v: AdminView) => void; onNavigate?: () => void }) {
   const { user, logout } = useAuthStore();
@@ -27,6 +29,8 @@ function AdminSidebarContent({ view, setView, onNavigate }: { view: AdminView; s
   const NAV: { id: AdminView; label: string; icon: LucideIcon }[] = [
     { id: "overview", label: t("admin.nav.overview"), icon: LayoutDashboard },
     { id: "tenants", label: t("admin.nav.tenants"), icon: Building2 },
+    { id: "payments", label: t("admin.nav.payments"), icon: HandCoins },
+    { id: "messages", label: t("admin.nav.messages"), icon: MessageSquareText },
     { id: "audit", label: t("admin.nav.audit"), icon: ScrollText },
   ];
 
@@ -145,6 +149,10 @@ export function AdminShell() {
           <div className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
             {view === "tenants" ? (
               <TenantsTable />
+            ) : view === "payments" ? (
+              <PaymentsTable />
+            ) : view === "messages" ? (
+              <MessagesInbox />
             ) : view === "audit" ? (
               <AuditLogView />
             ) : (

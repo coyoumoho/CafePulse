@@ -16,6 +16,7 @@
 
 import { db } from "@/lib/db";
 import { broadcast } from "@/lib/realtime";
+import { effectiveTrialEndsAt } from "@/lib/subscription";
 import {
   NOTIFICATION_TYPES,
   type NotificationDTO,
@@ -319,7 +320,8 @@ export async function runNotificationSweep(tenantId: string): Promise<void> {
 
     /* -- trial expiration reminder (Owners, once per day) -- */
     if (tenant.status === "TRIAL") {
-      const trialEndsAt = tenant.createdAt.getTime() + TRIAL_DAYS * 24 * 60 * 60 * 1000;
+      // The explicit sign-up trial window, with the legacy createdAt fallback.
+      const trialEndsAt = effectiveTrialEndsAt(tenant).getTime();
       const daysLeft = Math.ceil((trialEndsAt - Date.now()) / (24 * 60 * 60 * 1000));
       if (daysLeft <= 3) {
         const shownDays = Math.max(0, daysLeft);
