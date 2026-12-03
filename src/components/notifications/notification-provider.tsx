@@ -7,7 +7,7 @@
 // STAFF — guests, the customer menu and the Super Admin portal stay
 // notification-free). While active it:
 //
-//   • loads the persisted feed, then re-syncs every 30s and when the tab
+//   • loads the persisted feed, then re-syncs every 4s and when the tab
 //     becomes visible again (fallback for socket outages);
 //   • subscribes to the realtime hub (tenant room + the user's private room)
 //     so `notification:new` events push instantly;
@@ -28,7 +28,7 @@ import {
 } from "@/store/notifications";
 import { useAuthStore } from "@/store/auth";
 
-const POLL_INTERVAL_MS = 30_000;
+const POLL_INTERVAL_MS = 4_000;
 
 export function NotificationProvider({ navigate }: { navigate: (to: string) => void }) {
   const user = useAuthStore((state) => state.user);
@@ -55,6 +55,17 @@ export function NotificationProvider({ navigate }: { navigate: (to: string) => v
   useEffect(() => {
     initNotificationSoundPref();
     primeAudioContext();
+
+    const unlockAudio = () => {
+      primeAudioContext();
+    };
+    window.addEventListener("pointerdown", unlockAudio, { once: true });
+    window.addEventListener("keydown", unlockAudio, { once: true });
+
+    return () => {
+      window.removeEventListener("pointerdown", unlockAudio);
+      window.removeEventListener("keydown", unlockAudio);
+    };
   }, []);
 
   // Realtime delivery: the user's PRIVATE room carries `notification:new`.

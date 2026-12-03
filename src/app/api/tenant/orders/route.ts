@@ -130,8 +130,7 @@ export const POST = withAuth(
       /* ------------------ table resolution (id / number / scanned QR) ------------------ */
 
       const tableId = typeof body?.tableId === "string" ? body.tableId.trim() : "";
-      const tableNumber =
-        body?.tableNumber === undefined ? NaN : Number(body.tableNumber);
+      const tableNumber = body?.tableNumber === undefined ? NaN : Number(body.tableNumber);
       const qr = typeof body?.qr === "string" ? body.qr.trim() : "";
 
       if (!tableId && !qr && (body?.tableNumber === undefined || !Number.isInteger(tableNumber))) {
@@ -144,17 +143,35 @@ export const POST = withAuth(
         label: string | null;
         tenantId: string;
         isActive: boolean;
-        tenant: { name: string; slug: string; currency: string; taxRate: number; address: string | null; phone: string | null; autoPrintOnOrder: boolean };
+        tenant: {
+          name: string;
+          slug: string;
+          currency: string;
+          taxRate: number;
+          address: string | null;
+          phone: string | null;
+          autoPrintOnOrder: boolean;
+        };
       } | null = null;
 
       if (tableId) {
         table = await db.cafeTable.findFirst({
           where: { id: tableId, tenantId: ctx.tenantId },
-          include: { tenant: { select: { name: true, slug: true, currency: true, taxRate: true, address: true, phone: true, autoPrintOnOrder: true } } },
+          include: {
+            tenant: {
+              select: {
+                name: true,
+                slug: true,
+                currency: true,
+                taxRate: true,
+                address: true,
+                phone: true,
+                autoPrintOnOrder: true,
+              },
+            },
+          },
         });
       } else if (qr) {
-        // A scanned QR ALWAYS resolves to a table of THIS workspace — a code
-        // from another café is rejected with a dedicated message.
         const ref = parseScannedTableRef(qr);
         if (!ref) {
           return jsonError("This QR code is not a CafePulse table code.", 400);
@@ -166,12 +183,36 @@ export const POST = withAuth(
           }
           table = await db.cafeTable.findFirst({
             where: { tenantId: ctx.tenantId, number: ref.table! },
-            include: { tenant: { select: { name: true, slug: true, currency: true, taxRate: true, address: true, phone: true, autoPrintOnOrder: true } } },
+            include: {
+              tenant: {
+                select: {
+                  name: true,
+                  slug: true,
+                  currency: true,
+                  taxRate: true,
+                  address: true,
+                  phone: true,
+                  autoPrintOnOrder: true,
+                },
+              },
+            },
           });
         } else {
           table = await db.cafeTable.findUnique({
             where: { qrToken: ref.token! },
-            include: { tenant: { select: { name: true, slug: true, currency: true, taxRate: true, address: true, phone: true, autoPrintOnOrder: true } } },
+            include: {
+              tenant: {
+                select: {
+                  name: true,
+                  slug: true,
+                  currency: true,
+                  taxRate: true,
+                  address: true,
+                  phone: true,
+                  autoPrintOnOrder: true,
+                },
+              },
+            },
           });
           if (table && table.tenantId !== ctx.tenantId) {
             return jsonError("This QR code belongs to another café, not your workspace.", 404);
@@ -180,15 +221,25 @@ export const POST = withAuth(
       } else {
         table = await db.cafeTable.findFirst({
           where: { tenantId: ctx.tenantId, number: tableNumber },
-          include: { tenant: { select: { name: true, slug: true, currency: true, taxRate: true, address: true, phone: true, autoPrintOnOrder: true } } },
+          include: {
+            tenant: {
+              select: {
+                name: true,
+                slug: true,
+                currency: true,
+                taxRate: true,
+                address: true,
+                phone: true,
+                autoPrintOnOrder: true,
+              },
+            },
+          },
         });
       }
 
       if (!table || !table.isActive) {
         return jsonError("Table not found or deactivated in this workspace.", 404);
       }
-      // The tenant context above guarantees table.tenantId === ctx.tenantId
-      // for id/number lookups; QR lookups verified the same above.
       const tenant = table.tenant;
 
       /* ------------------------------ line items ------------------------------ */
@@ -250,7 +301,6 @@ export const POST = withAuth(
         }
       }
 
-      // Total requested quantity per item (duplicate lines merged for stock).
       const qtyById = new Map<string, number>();
       for (const line of lines) {
         qtyById.set(line.menuItemId, (qtyById.get(line.menuItemId) ?? 0) + line.quantity);
@@ -303,9 +353,6 @@ export const POST = withAuth(
 
       /* ------------------------------ session binding ------------------------------ */
 
-      // The waiter's order belongs to the table's OPEN sitting — created
-      // lazily here, exactly like a guest QR order. Scanning the code IS
-      // opening the active table session.
       const session = await getOrCreateOpenSession({ id: table.id, tenantId: ctx.tenantId });
       const sessionId = session?.id ?? null;
 
@@ -329,10 +376,16 @@ export const POST = withAuth(
       const staffName = ctx.user.name;
       const staffEmail = ctx.user.email;
 
-      const created = await db.$transaction(async (tx) => {
-        const maxOrder = await tx.order.aggregate({ where: { tenantId: ctx.tenantId }, _max: { orderNumber: true } });
+      const created = (await db.$transaction(async (tx) => {
+        const maxOrder = await tx.order.aggregate({
+          where: { tenantId: ctx.tenantId },
+          _max: { orderNumber: true },
+        });
         const orderNumber = (maxOrder._max.orderNumber ?? 0) + 1;
-        const maxInvoice = await tx.invoice.aggregate({ where: { tenantId: ctx.tenantId }, _max: { number: true } });
+        const maxInvoice = await tx.invoice.aggregate({
+          where: { tenantId: ctx.tenantId },
+          _max: { number: true },
+        });
         const invoiceNumber = (maxInvoice._max.number ?? 0) + 1;
 
         const order = await tx.order.create({
@@ -348,7 +401,6 @@ export const POST = withAuth(
             notes: orderNotes,
             total,
             itemsJson: JSON.stringify(snapshot),
-            // Phase 7 — durable attribution of this manual entry.
             createdBySource: "STAFF",
             createdById: ctx.user.id,
             createdByName: staffName,
@@ -388,7 +440,6 @@ export const POST = withAuth(
           },
         });
 
-        // Decrement stock for tracked items.
         for (const [id, qty] of qtyById) {
           const item = itemById.get(id)!;
           if (item.trackStock) {
@@ -396,8 +447,6 @@ export const POST = withAuth(
           }
         }
 
-        // Ingredient auto-deduction (soft tracker — identical to guest orders),
-        // with the stock movement attributed to the entering staff member.
         for (const [ingredientId, burnQty] of ingredientBurn) {
           await tx.ingredient.update({
             where: { id: ingredientId },
@@ -416,7 +465,6 @@ export const POST = withAuth(
           });
         }
 
-        // Phase 4 — immutable dynamic-pricing audit trail for this order.
         for (const line of lines) {
           const item = itemById.get(line.menuItemId)!;
           const eff = effectivePrices.get(item.id);
@@ -439,7 +487,7 @@ export const POST = withAuth(
         }
 
         return { order, invoice };
-      }) as { order: Order; invoice: Invoice };
+      })) as { order: Order; invoice: Invoice };
 
       /* ------------------------------ response + realtime ------------------------------ */
 
@@ -453,15 +501,12 @@ export const POST = withAuth(
         order: { orderNumber: created.order.orderNumber, table: { number: table.number } },
       });
 
-      // KDS updates in real time — the identical "order:new" event a guest
-      // QR order fires, so the kitchen board behaves exactly the same.
       await broadcast(`tenant:${ctx.tenantId}`, "order:new", {
         order: orderDTO,
         autoPrint: tenant.autoPrintOnOrder,
       });
 
-      // Phase 6 — kitchen + floor notification, attributed to the waiter.
-      await notifyRoles(ctx.tenantId, ["STAFF", "MANAGER"], {
+      await notifyRoles(ctx.tenantId, ["STAFF", "MANAGER", "OWNER"], {
         type: "ORDER_NEW",
         title: `Order #${created.order.orderNumber} — table ${table.number}`,
         message: `${staffName} entered order #${created.order.orderNumber} for table ${table.number} (${snapshot.length} line(s), ${total}).`,
@@ -476,11 +521,8 @@ export const POST = withAuth(
         },
       });
 
-      // Phase 6 — ingredient threshold alerts after the auto-deduction.
       await checkIngredientStockAlerts(ctx.tenantId, [...ingredientBurn.keys()]);
 
-      // Platform audit log — manual order entry attributed to THIS staff
-      // member (operational accountability trail, visible in the admin portal).
       await logAudit({
         actorEmail: staffEmail,
         actorName: staffName,

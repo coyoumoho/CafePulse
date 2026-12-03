@@ -105,6 +105,7 @@ export function SettingsView() {
       autoPrintOnSettle: form.autoPrintOnSettle,
       idleTableAlertMin,
       wasteAlertCost,
+      enableNewOrderAlerts: form.enableNewOrderAlerts ?? true,
     });
     setSaving(false);
     if (res.ok && res.data) {
@@ -296,6 +297,24 @@ export function SettingsView() {
                   onCheckedChange={(v) => void setSound(v)}
                 />
               </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+                <div>
+                  <Label htmlFor="settings-notif-popup" className="text-sm font-medium">
+                    تنبيهات الطلبات الجديدة
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    تفعيل النوافذ المنبثقة عند وصول طلبات جديدة.
+                  </p>
+                </div>
+                <Switch
+                  id="settings-notif-popup"
+                  checked={form.enableNewOrderAlerts ?? true}
+                  disabled={!isOwner}
+                  onCheckedChange={(v) => update({ enableNewOrderAlerts: v })}
+                />
+              </div>
+
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="settings-idle-alert">{t("settings.idleAlert")}</Label>

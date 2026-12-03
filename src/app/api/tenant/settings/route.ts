@@ -14,6 +14,7 @@ function toSettingsDTO(t: {
   autoPrintOnSettle: boolean;
   idleTableAlertMin: number;
   wasteAlertCost: number;
+  enableNewOrderAlerts: boolean;
 }): TenantSettingsDTO {
   return {
     name: t.name,
@@ -25,6 +26,7 @@ function toSettingsDTO(t: {
     autoPrintOnSettle: t.autoPrintOnSettle,
     idleTableAlertMin: t.idleTableAlertMin,
     wasteAlertCost: t.wasteAlertCost,
+    enableNewOrderAlerts: t.enableNewOrderAlerts,
   };
 }
 
@@ -57,6 +59,7 @@ export const PATCH = withAuth({ permission: "settings:write", requireTenant: tru
       autoPrintOnSettle?: boolean;
       idleTableAlertMin?: number;
       wasteAlertCost?: number;
+      enableNewOrderAlerts?: boolean;
     } | null;
 
     const data: Record<string, unknown> = {};
@@ -104,6 +107,9 @@ export const PATCH = withAuth({ permission: "settings:write", requireTenant: tru
     }
     if (typeof body?.autoPrintOnOrder === "boolean") data.autoPrintOnOrder = body.autoPrintOnOrder;
     if (typeof body?.autoPrintOnSettle === "boolean") data.autoPrintOnSettle = body.autoPrintOnSettle;
+    if (typeof body?.enableNewOrderAlerts === "boolean") {
+      data.enableNewOrderAlerts = body.enableNewOrderAlerts;
+    }
 
     // Phase 6 — notification alert thresholds.
     if (body?.idleTableAlertMin !== undefined) {

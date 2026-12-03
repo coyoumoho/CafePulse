@@ -41,7 +41,7 @@ System (KDS) with realtime updates, and automated thermal invoice printing.
   `/api/admin/*` and `/api/tenant/*` (matcher — new routes under these prefixes are covered).
 - **Client API helper**: `src/lib/api.ts` (`apiGet/apiPost/apiPatch/apiDelete`) with automatic
   silent refresh + retry on 401. Use it for ALL authenticated calls from components.
-- **State**: `src/store/auth.ts` (zustand) — `useAuthStore()` gives `{ user, tenant, status }`.
+- **State**: `src//auth.ts` (zustand) — `useAuthStore()` gives `{ user, tenant, status }`.
 - **DB client**: `import { db } from "@/lib/db"`. Schema in `prisma/schema.prisma` — Phase 2
   models (Category, CafeTable, Invoice, trilingual MenuItem fields, Order.tableId/
   orderType/paymentStatus, Tenant settings) are ALREADY defined and seeded. DO NOT edit the
