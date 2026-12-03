@@ -49,8 +49,8 @@ export const PATCH = withAuth({ permission: "settings:write", requireTenant: tru
 
     const body = (await req.json().catch(() => null)) as {
       name?: string;
-      address?: string;
-      phone?: string;
+      address?: string | null;
+      phone?: string | null;
       currency?: string;
       taxRate?: number;
       autoPrintOnOrder?: boolean;
@@ -69,16 +69,20 @@ export const PATCH = withAuth({ permission: "settings:write", requireTenant: tru
       data.name = name;
     }
     if (body?.address !== undefined) {
-      if (typeof body.address !== "string") return jsonError("Invalid address.", 400);
-      const address = body.address.trim() || null;
+      if (body.address !== null && typeof body.address !== "string") {
+        return jsonError("Invalid address.", 400);
+      }
+      const address = body.address ? body.address.trim() || null : null;
       if (address && address.length > 120) {
         return jsonError("Address must be at most 120 characters.", 400);
       }
       data.address = address;
     }
     if (body?.phone !== undefined) {
-      if (typeof body.phone !== "string") return jsonError("Invalid phone.", 400);
-      const phone = body.phone.trim() || null;
+      if (body.phone !== null && typeof body.phone !== "string") {
+        return jsonError("Invalid phone.", 400);
+      }
+      const phone = body.phone ? body.phone.trim() || null : null;
       if (phone && phone.length > 30) {
         return jsonError("Phone must be at most 30 characters.", 400);
       }
