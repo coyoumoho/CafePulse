@@ -17,10 +17,10 @@ import { useI18n } from "@/lib/i18n"
 
 /* Warm hue rotation: amber → orange → rose → clay */
 const TINTS = [
-  "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-400",
-  "border-orange-500/20 bg-orange-500/10 text-orange-600 dark:border-orange-400/20 dark:bg-orange-400/10 dark:text-orange-400",
-  "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:border-rose-400/20 dark:bg-rose-400/10 dark:text-rose-400",
-  "border-red-500/20 bg-red-500/10 text-red-700 dark:border-red-400/20 dark:bg-red-400/10 dark:text-red-400",
+  "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-400",
+  "border-orange-500/25 bg-orange-500/10 text-orange-700 dark:border-orange-400/20 dark:bg-orange-400/10 dark:text-orange-400",
+  "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:border-rose-400/20 dark:bg-rose-400/10 dark:text-rose-400",
+  "border-red-500/25 bg-red-500/10 text-red-700 dark:border-red-400/20 dark:bg-red-400/10 dark:text-red-400",
 ]
 
 /* Phase 2 showcase: QR table ordering, live kitchen display, automatic thermal
@@ -45,16 +45,16 @@ export function Features() {
     >
       <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-2xl text-center">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-600 dark:text-orange-400">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-700 dark:text-orange-400">
             {t("landing.features.eyebrow")}
           </p>
           <h2
             id="features-heading"
-            className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl"
+            className="mt-3 text-3xl font-bold tracking-tight text-foreground sm:text-4xl"
           >
             {t("landing.features.heading")}
           </h2>
-          <p className="mt-4 text-base leading-relaxed text-muted-foreground sm:text-lg">
+          <p className="mt-4 text-base leading-relaxed text-foreground/80 sm:text-lg">
             {t("landing.features.subheading")}
           </p>
         </div>
@@ -71,7 +71,7 @@ export function Features() {
                 transition={{ duration: 0.5, delay: (index % 3) * 0.08, ease: "easeOut" }}
                 className="h-full"
               >
-                <Card className="h-full gap-4 p-6 transition-all duration-300 hover:-translate-y-1 hover:border-orange-500/30 hover:shadow-md">
+                <Card className="h-full gap-4 border-border/80 p-6 transition-all duration-300 hover:-translate-y-1 hover:border-orange-500/40 hover:shadow-md">
                   <div
                     className={cn(
                       "flex size-10 items-center justify-center rounded-lg border",
@@ -80,10 +80,10 @@ export function Features() {
                   >
                     <Icon className="size-5" aria-hidden="true" />
                   </div>
-                  <h3 className="text-base font-semibold tracking-tight">
+                  <h3 className="text-base font-semibold tracking-tight text-foreground">
                     {t(feature.titleKey)}
                   </h3>
-                  <p className="text-sm leading-relaxed text-muted-foreground">
+                  <p className="text-sm font-medium leading-relaxed text-foreground/80">
                     {t(feature.descriptionKey)}
                   </p>
                 </Card>

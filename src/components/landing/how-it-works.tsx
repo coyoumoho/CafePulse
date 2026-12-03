@@ -64,16 +64,16 @@ function Lane({
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, margin: "-60px" }}
       transition={{ duration: 0.55, delay: delayBase, ease: "easeOut" }}
-      className="relative flex flex-col rounded-2xl border bg-card/60 p-6 shadow-sm sm:p-8"
+      className="relative flex flex-col rounded-2xl border border-border/80 bg-card/80 p-6 shadow-sm sm:p-8"
     >
       {/* Lane header */}
       <div className="flex items-center gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500/15 to-amber-500/15 text-orange-600 dark:text-amber-400">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/25 bg-gradient-to-br from-orange-500/15 to-amber-500/15 text-orange-700 dark:text-amber-400">
           <LaneIcon className="size-5" aria-hidden="true" />
         </span>
         <div className="min-w-0">
-          <h3 className="text-base font-semibold tracking-tight sm:text-lg">{t(laneKey)}</h3>
-          <p className="truncate text-xs text-muted-foreground sm:text-sm">{t(laneDescKey)}</p>
+          <h3 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">{t(laneKey)}</h3>
+          <p className="truncate text-xs font-medium text-foreground/75 sm:text-sm">{t(laneDescKey)}</p>
         </div>
       </div>
 
@@ -88,20 +88,20 @@ function Lane({
             const Icon = step.icon
             return (
               <li key={step.number} className="relative flex gap-4">
-                <span className="relative z-10 flex size-12 shrink-0 items-center justify-center rounded-2xl border bg-background text-lg font-bold tabular-nums">
+                <span className="relative z-10 flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/80 bg-background text-lg font-bold tabular-nums">
                   <span className="bg-gradient-to-br from-orange-600 via-amber-500 to-amber-400 bg-clip-text text-transparent dark:from-orange-400 dark:via-amber-400 dark:to-amber-300">
                     {step.number}
                   </span>
                 </span>
                 <div className="min-w-0 pt-0.5">
-                  <h4 className="flex flex-wrap items-center gap-2 text-sm font-semibold tracking-tight sm:text-base">
+                  <h4 className="flex flex-wrap items-center gap-2 text-sm font-semibold tracking-tight text-foreground sm:text-base">
                     {t(step.titleKey)}
                     <Icon
-                      className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                      className="size-4 shrink-0 text-amber-700 dark:text-amber-400"
                       aria-hidden="true"
                     />
                   </h4>
-                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                  <p className="mt-1.5 text-sm font-medium leading-relaxed text-foreground/80">
                     {t(step.descriptionKey)}
                   </p>
                 </div>
@@ -125,16 +125,16 @@ export function HowItWorks() {
     >
       <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-2xl text-center">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-600 dark:text-orange-400">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-700 dark:text-orange-400">
             {t("landing.how.eyebrow")}
           </p>
           <h2
             id="how-it-works-heading"
-            className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl"
+            className="mt-3 text-3xl font-bold tracking-tight text-foreground sm:text-4xl"
           >
             {t("landing.how.heading")}
           </h2>
-          <p className="mt-4 text-base leading-relaxed text-muted-foreground sm:text-lg">
+          <p className="mt-4 text-base font-medium leading-relaxed text-foreground/80 sm:text-lg">
             {t("landing.how.subheading")}
           </p>
         </div>

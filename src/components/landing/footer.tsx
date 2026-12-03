@@ -50,14 +50,6 @@ export function LandingFooter({ onContact }: { onContact: () => void }) {
                   </a>
                 </li>
               ))}
-              <li>
-                <a
-                  href="#pricing"
-                  className="text-sm text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  {t("landing.footer.pricing")}
-                </a>
-              </li>
             </ul>
           </nav>
 

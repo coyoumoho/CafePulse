@@ -7,13 +7,14 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useI18n } from "@/lib/i18n"
 import { formatMoney } from "@/lib/format"
+import { SUBSCRIPTION_MAD } from "@/lib/subscription"
 
 const CHART_BARS = [45, 68, 52, 80, 58, 95, 72]
 
 const RECENT_ORDER_KEYS = [
-  { customer: "Maya R.", itemKey: "landing.hero.item1", amount: 9.8, statusKey: "status.order.completed", dotClass: "bg-emerald-500" },
-  { customer: "Daniel K.", itemKey: "landing.hero.item2", amount: 12.2, statusKey: "status.order.preparing", dotClass: "bg-amber-500" },
-  { customer: "Sofia L.", itemKey: "landing.hero.item3", amount: 14.6, statusKey: "status.order.pending", dotClass: "bg-orange-500" },
+  { customer: "Maya R.", itemKey: "landing.hero.item1", amount: 38, statusKey: "status.order.completed", dotClass: "bg-emerald-500" },
+  { customer: "Daniel K.", itemKey: "landing.hero.item2", amount: 55, statusKey: "status.order.preparing", dotClass: "bg-amber-500" },
+  { customer: "Sofia L.", itemKey: "landing.hero.item3", amount: 75, statusKey: "status.order.pending", dotClass: "bg-orange-500" },
 ]
 
 function MiniStat({
@@ -26,11 +27,11 @@ function MiniStat({
   trend?: string
 }) {
   return (
-    <div className="rounded-lg border bg-background p-3">
-      <p className="text-[10px] font-medium leading-none text-muted-foreground sm:text-[11px]">
+    <div className="rounded-lg border border-border/80 bg-background p-3">
+      <p className="text-[10px] font-medium leading-none text-foreground/75 sm:text-[11px]">
         {label}
       </p>
-      <p className="mt-2 text-sm font-semibold tracking-tight tabular-nums sm:text-base">
+      <p className="mt-2 text-sm font-bold tracking-tight text-foreground tabular-nums sm:text-base">
         {value}
       </p>
       <div className="mt-1.5 flex h-3.5 items-center gap-1">
@@ -85,37 +86,37 @@ export function LandingHero({
         >
           <Badge
             variant="outline"
-            className="gap-1.5 border-amber-500/40 bg-amber-500/5 px-3 py-1 text-xs font-medium text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
+            className="gap-1.5 border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
           >
             <Sparkles aria-hidden="true" />
             {t("landing.hero.badge")}
           </Badge>
-          <h1 className="mt-6 text-4xl font-bold leading-[1.08] tracking-tight sm:text-5xl">
+          <h1 className="mt-6 text-4xl font-bold leading-[1.08] tracking-tight text-foreground sm:text-5xl">
             {t("landing.hero.title1")}
             <span className="block bg-gradient-to-r from-orange-600 via-amber-500 to-orange-400 bg-clip-text text-transparent dark:from-orange-400 dark:via-amber-400 dark:to-amber-300">
               {t("landing.hero.title2")}
             </span>
           </h1>
-          <p className="mt-6 text-base leading-relaxed text-muted-foreground sm:text-lg">
+          <p className="mt-6 text-base leading-relaxed text-foreground/80 sm:text-lg">
             {t("landing.hero.subtitle")}
           </p>
           <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            <Button size="lg" onClick={onRegister}>
+            <Button size="lg" className="font-semibold" onClick={onRegister}>
               {t("landing.hero.ctaStart")}
               <ArrowRight className="rtl:-scale-x-100" aria-hidden="true" />
             </Button>
-            <Button size="lg" variant="outline" asChild>
+            <Button size="lg" variant="outline" className="font-semibold" asChild>
               {/* Deterministic table-QR demo — the same URL a physical table-1 QR encodes. */}
               <a href="/?cafe=brewhouse-coffee-lab&table=1">
                 <QrCode aria-hidden="true" />
                 {t("landing.hero.ctaDemo")}
               </a>
             </Button>
-            <Button size="lg" variant="ghost" onClick={onLogin}>
+            <Button size="lg" variant="ghost" className="font-semibold" onClick={onLogin}>
               {t("common.signIn")}
             </Button>
           </div>
-          <p className="mt-4 text-sm text-muted-foreground">
+          <p className="mt-4 text-sm font-medium text-foreground/75">
             {t("landing.hero.note")}
           </p>
           <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -126,10 +127,16 @@ export function LandingHero({
             <button
               type="button"
               onClick={onSubscribe}
-              className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-1 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-500/10 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-400"
+              className="flex items-center gap-1.5 rounded-md border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-500/20 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
             >
               <Wallet className="size-3.5" aria-hidden="true" />
-              {t("landing.pricing.ctaSubscribe")} — 149 MAD
+              <span>{t("landing.pricing.ctaSubscribe")}</span>
+              <span dir="ltr" className="font-bold">
+                — {SUBSCRIPTION_MAD} MAD
+              </span>
+              <span className="text-foreground/75">
+                ({t("landing.pricing.month")})
+              </span>
             </button>
           </div>
         </motion.div>
@@ -151,13 +158,13 @@ export function LandingHero({
             className="absolute -bottom-20 -start-12 size-80 rounded-full bg-gradient-to-tr from-orange-500/20 via-amber-400/15 to-transparent blur-3xl"
           />
 
-          <div className="relative z-10 rotate-1 rounded-xl border bg-card shadow-xl transition-transform duration-500 ease-out hover:rotate-0">
+          <div className="relative z-10 rotate-1 rounded-xl border border-border/80 bg-card shadow-xl transition-transform duration-500 ease-out hover:rotate-0">
             {/* Window top bar */}
-            <div className="flex items-center gap-2 border-b px-4 py-3">
+            <div className="flex items-center gap-2 border-b border-border/80 px-4 py-3">
               <span aria-hidden="true" className="size-2.5 rounded-full bg-red-400/90" />
               <span aria-hidden="true" className="size-2.5 rounded-full bg-amber-400/90" />
               <span aria-hidden="true" className="size-2.5 rounded-full bg-emerald-400/90" />
-              <span className="ms-2 truncate text-xs font-medium text-muted-foreground sm:text-[13px]">
+              <span className="ms-2 truncate text-xs font-medium text-foreground/75 sm:text-[13px]">
                 Brewhouse Coffee Lab — {t("landing.hero.live")}
               </span>
               <span aria-hidden="true" className="relative ms-auto flex size-2">
@@ -169,14 +176,14 @@ export function LandingHero({
             <div className="space-y-4 p-4 sm:space-y-5 sm:p-5">
               {/* Mini stat cards */}
               <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                <MiniStat label={t("landing.hero.statRevenue")} value={formatMoney(1284, "USD", lang)} trend="+12%" />
+                <MiniStat label={t("landing.hero.statRevenue")} value={formatMoney(4280, "MAD", lang)} trend="+12%" />
                 <MiniStat label={t("landing.hero.statOrders")} value="96" />
-                <MiniStat label={t("landing.hero.statTicket")} value={formatMoney(13.4, "USD", lang)} />
+                <MiniStat label={t("landing.hero.statTicket")} value={formatMoney(44.5, "MAD", lang)} />
               </div>
 
               {/* 7-day revenue chart */}
-              <div className="rounded-lg border bg-muted/30 p-4">
-                <p className="text-xs font-medium">{t("landing.hero.chartTitle")}</p>
+              <div className="rounded-lg border border-border/80 bg-muted/40 p-4">
+                <p className="text-xs font-semibold text-foreground">{t("landing.hero.chartTitle")}</p>
                 <div
                   className="mt-4 flex h-28 items-end gap-2 sm:gap-2.5"
                   role="img"
@@ -194,7 +201,7 @@ export function LandingHero({
                   {CHART_DAY_LABELS.map((day, index) => (
                     <span
                       key={`day-${index}`}
-                      className="flex-1 text-center text-[10px] font-medium text-muted-foreground"
+                      className="flex-1 text-center text-[10px] font-medium text-foreground/75"
                     >
                       {day}
                     </span>
@@ -204,24 +211,24 @@ export function LandingHero({
 
               {/* Recent orders */}
               <div>
-                <p className="px-1 text-xs font-medium text-muted-foreground">
+                <p className="px-1 text-xs font-semibold text-foreground/80">
                   {t("landing.hero.recent")}
                 </p>
                 <ul className="mt-2 space-y-1.5">
                   {RECENT_ORDER_KEYS.map((order) => (
                     <li
                       key={order.customer}
-                      className="flex items-center justify-between gap-3 rounded-lg border bg-background px-3 py-2"
+                      className="flex items-center justify-between gap-3 rounded-lg border border-border/80 bg-background px-3 py-2"
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-medium">{order.customer}</p>
-                        <p className="truncate text-[11px] text-muted-foreground">
+                        <p className="truncate text-xs font-semibold text-foreground">{order.customer}</p>
+                        <p className="truncate text-[11px] text-foreground/75">
                           {t(order.itemKey)}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        <span className="text-xs font-semibold tabular-nums">
-                          {formatMoney(order.amount, "USD", lang)}
+                        <span className="text-xs font-bold text-foreground tabular-nums">
+                          {formatMoney(order.amount, "MAD", lang)}
                         </span>
                         <span className={`size-1.5 rounded-full ${order.dotClass}`}>
                           <span className="sr-only">{t(order.statusKey)}</span>
@@ -240,14 +247,14 @@ export function LandingHero({
             transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
             className="absolute -bottom-6 start-3 z-20 sm:-start-6"
           >
-            <div className="flex items-center gap-3 rounded-lg border bg-card px-3.5 py-3 shadow-lg">
-              <span className="flex size-9 items-center justify-center rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400">
+            <div className="flex items-center gap-3 rounded-lg border border-border/80 bg-card px-3.5 py-3 shadow-lg">
+              <span className="flex size-9 items-center justify-center rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400">
                 <ClipboardList className="size-4.5" aria-hidden="true" />
               </span>
               <div>
-                <p className="text-xs font-semibold">{t("landing.hero.newOrder", { number: 1042 })}</p>
-                <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-                  {formatMoney(18.5, "USD", lang)}
+                <p className="text-xs font-semibold text-foreground">{t("landing.hero.newOrder", { number: 1042 })}</p>
+                <p className="mt-0.5 text-xs font-medium tabular-nums text-foreground/75">
+                  {formatMoney(65, "MAD", lang)}
                 </p>
               </div>
             </div>
