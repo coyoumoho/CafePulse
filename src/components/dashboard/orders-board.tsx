@@ -79,15 +79,12 @@ export function OrdersBoard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // No synchronous setState before the first await — safe to call in effects
-  // (mirrors the shape of useApiData.fetchNow).
   const fetchOrders = useCallback(async () => {
     const res = await apiGet<{ orders: OrderDTO[] }>("/api/tenant/orders");
     if (res.ok && res.data) {
       setOrders(res.data.orders);
       setError(null);
     } else {
-      // "" is a sentinel for the localized fallback (rendered below).
       setError(res.error ?? "");
     }
     setLoading(false);
@@ -181,7 +178,6 @@ export function OrdersBoard() {
   const [settlingBusy, setSettlingBusy] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
 
-  /** CASH | CARD | MOBILE → localized label (unknown methods fall back to raw). */
   const paymentLabel = (method: string) =>
     method === "CASH"
       ? t("payment.cash")
@@ -206,14 +202,11 @@ export function OrdersBoard() {
     if (res.ok) {
       toast.success(t("orders.settledToast", { number: target.orderNumber }));
       void fetchOrders();
-      // Auto-print the PAID receipt when the tenant asked for it.
       if (settings?.autoPrintOnSettle && res.data?.order.invoiceId) {
         const inv = await apiGet<{ invoice: InvoiceDetailDTO }>(
           `/api/tenant/invoices/${res.data.order.invoiceId}`
         );
         if (inv.ok && inv.data) {
-          // The stored snapshot may predate the payment — the invoice row's
-          // status is authoritative, so stamp it onto the printed receipt.
           const content = { ...inv.data.invoice.content, status: inv.data.invoice.status };
           printHtml(buildReceiptHtml(content, lang));
         } else {
@@ -225,9 +218,10 @@ export function OrdersBoard() {
     }
   }
 
-  /* -- invoice preview -- */
+  /* -- invoice preview & order details -- */
   const [preview, setPreview] = useState<{ order: OrderDTO; html: string } | null>(null);
   const [previewLoading, setPreviewLoading] = useState<string | null>(null);
+  const [detailOrder, setDetailOrder] = useState<OrderDTO | null>(null);
 
   async function openPreview(order: OrderDTO) {
     if (!order.invoiceId) return;
@@ -241,6 +235,9 @@ export function OrdersBoard() {
       toast.error(res.error ?? t("orders.invoiceLoadFailed"));
     }
   }
+
+  const noItemsLabel = t("orders.noItems") === "orders.noItems" ? "لا توجد منتجات مسجلة" : t("orders.noItems");
+  const detailsLabel = t("common.details") === "common.details" ? "تفاصيل الطلب" : t("common.details");
 
   /* ------------------------------ render ------------------------------ */
 
@@ -330,11 +327,6 @@ export function OrdersBoard() {
                 </thead>
                 <tbody>
                   {visible.map((order) => {
-                    const summary = order.items.map((i) => `${i.qty}× ${pick(i, "name")}`).join(" · ");
-                    const notes = order.items
-                      .filter((i) => i.notes)
-                      .map((i) => i.notes!)
-                      .join(" · ");
                     const advance = NEXT_STATUS[order.status];
                     const busy = busyId === order.id;
                     return (
@@ -345,7 +337,7 @@ export function OrdersBoard() {
                           order.status === "PENDING" && "bg-amber-500/5"
                         )}
                       >
-                        <td className="px-4 py-3.5 sm:ps-6">
+                        <td className="px-4 py-3.5 align-top sm:ps-6">
                           <p className="font-semibold tabular-nums">#{order.orderNumber}</p>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             {order.tableNumber ? (
@@ -357,7 +349,6 @@ export function OrdersBoard() {
                                 {t("common.takeaway")}
                               </Badge>
                             )}
-                            {/* Phase 7 — waiter-entered orders carry the staff member. */}
                             {order.createdBy === "STAFF" && order.createdByName ? (
                               <Badge
                                 variant="outline"
@@ -373,20 +364,48 @@ export function OrdersBoard() {
                             {formatRelative(order.createdAt, lang)}
                           </p>
                         </td>
-                        <td className="max-w-72 px-4 py-3.5">
-                          <p className="truncate text-muted-foreground" title={summary}>
-                            {summary}
-                          </p>
-                          {notes ? (
-                            <p className="truncate text-xs italic text-muted-foreground/80" title={notes}>
-                              {notes}
+                        <td className="min-w-64 max-w-88 px-4 py-3.5 align-top">
+                          {order.items.length === 0 ? (
+                            <p className="text-xs italic text-amber-600 dark:text-amber-400">
+                              {noItemsLabel}
+                            </p>
+                          ) : (
+                            <ul className="space-y-1 text-xs sm:text-sm">
+                              {order.items.map((item, idx) => (
+                                <li
+                                  key={`${item.menuItemId ?? item.name}-${idx}`}
+                                  className="flex items-start justify-between gap-2"
+                                >
+                                  <span className="font-medium text-foreground">
+                                    <span className="tabular-nums text-primary">{item.qty}×</span>{" "}
+                                    {pick(item, "name")}
+                                  </span>
+                                  {item.notes ? (
+                                    <span className="shrink-0 italic text-muted-foreground">
+                                      ({item.notes})
+                                    </span>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {order.notes ? (
+                            <p className="mt-1.5 rounded bg-muted/60 px-2 py-1 text-xs text-muted-foreground">
+                              {order.notes}
                             </p>
                           ) : null}
+                          <button
+                            type="button"
+                            onClick={() => setDetailOrder(order)}
+                            className="mt-1.5 text-xs font-medium text-primary hover:underline"
+                          >
+                            {detailsLabel}
+                          </button>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3.5 text-end font-medium tabular-nums">
+                        <td className="whitespace-nowrap px-4 py-3.5 align-top text-end font-medium tabular-nums">
                           {formatMoney(order.total, currency, lang)}
                         </td>
-                        <td className="px-4 py-3.5 text-center">
+                        <td className="px-4 py-3.5 align-top text-center">
                           <PaymentBadge status={order.paymentStatus} />
                           {order.paymentStatus === "PAID" && order.paymentMethod ? (
                             <p className="mt-1 text-xs text-muted-foreground">
@@ -394,11 +413,11 @@ export function OrdersBoard() {
                             </p>
                           ) : null}
                         </td>
-                        <td className="px-4 py-3.5 text-center">
+                        <td className="px-4 py-3.5 align-top text-center">
                           <OrderStatusBadge status={order.status} />
                         </td>
                         {canStatus || canSettle ? (
-                          <td className="px-4 py-3.5 sm:pe-6">
+                          <td className="px-4 py-3.5 align-top sm:pe-6">
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
                               {advance && canStatus ? (
                                 <Button
@@ -452,6 +471,64 @@ export function OrdersBoard() {
         </CardContent>
       </Card>
 
+      {/* ── Order details modal ───────────────────────────────────────────── */}
+      <Dialog open={Boolean(detailOrder)} onOpenChange={(open) => !open && setDetailOrder(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              #{detailOrder?.orderNumber} —{" "}
+              {detailOrder?.tableNumber
+                ? t("common.tableN", { number: detailOrder.tableNumber })
+                : t("common.takeaway")}
+            </DialogTitle>
+            <DialogDescription>
+              {detailOrder ? formatTime(detailOrder.createdAt, lang) : null}
+            </DialogDescription>
+          </DialogHeader>
+          {detailOrder ? (
+            <div className="space-y-3 text-sm">
+              {detailOrder.items.length === 0 ? (
+                <p className="rounded-lg border p-3 text-xs italic text-muted-foreground">
+                  {noItemsLabel}
+                </p>
+              ) : (
+                <div className="divide-y rounded-lg border">
+                  {detailOrder.items.map((item, idx) => (
+                    <div
+                      key={`${item.menuItemId ?? item.name}-${idx}`}
+                      className="flex items-center justify-between gap-3 p-2.5"
+                    >
+                      <div>
+                        <p className="font-medium">
+                          {item.qty}× {pick(item, "name")}
+                        </p>
+                        {item.notes ? (
+                          <p className="text-xs italic text-muted-foreground">{item.notes}</p>
+                        ) : null}
+                      </div>
+                      {typeof item.price === "number" ? (
+                        <span className="tabular-nums text-muted-foreground">
+                          {formatMoney(item.price * item.qty, currency, lang)}
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {detailOrder.notes ? (
+                <p className="rounded-lg bg-muted/60 p-2.5 text-xs text-muted-foreground">
+                  {detailOrder.notes}
+                </p>
+              ) : null}
+              <div className="flex items-center justify-between border-t pt-2.5 font-semibold">
+                <span>{t("orders.colTotal")}</span>
+                <span className="tabular-nums">{formatMoney(detailOrder.total, currency, lang)}</span>
+              </div>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
       {/* ── Settle confirm ────────────────────────────────────────────────── */}
       <AlertDialog open={Boolean(settling)} onOpenChange={(open) => !open && setSettling(null)}>
         <AlertDialogContent>
@@ -502,7 +579,6 @@ export function OrdersBoard() {
           {preview ? (
             <div className="space-y-3">
               <div className="custom-scrollbar max-h-[60vh] overflow-y-auto rounded-lg border bg-white">
-                {/* Standalone receipt document rendered in an isolated iframe */}
                 <iframe
                   srcDoc={preview.html}
                   title={t("orders.invoiceTitle", { number: preview.order.orderNumber })}
