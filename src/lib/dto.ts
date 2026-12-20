@@ -24,6 +24,12 @@ export function parseOrderItems(itemsJson: string): OrderItemSnapshot[] {
   }
 }
 
+function parseReceiptItems(contentJson?: string | null): OrderItemSnapshot[] {
+  if (!contentJson) return [];
+  const receipt = parseReceiptContent(contentJson);
+  return receipt && Array.isArray(receipt.items) ? receipt.items : [];
+}
+
 /* ------------------------------ order DTO ------------------------------ */
 
 /** Structural shape required to map an Order row (+ relations) to an OrderDTO. */
@@ -41,13 +47,16 @@ export interface OrderRowForDTO {
   createdAt: Date;
   tableId: string | null;
   table: { number: number; label: string | null } | null;
-  invoice: { id: string; number: number } | null;
+  invoice: { id: string; number: number; contentJson?: string | null } | null;
   // Phase 7 — waiter-assisted ordering attribution (optional on legacy rows).
   createdBySource?: string | null;
   createdByName?: string | null;
 }
 
 export function toOrderDTO(o: OrderRowForDTO): OrderDTO {
+  const parsedItems = parseOrderItems(o.itemsJson);
+  const items = parsedItems.length > 0 ? parsedItems : parseReceiptItems(o.invoice?.contentJson);
+
   return {
     id: o.id,
     orderNumber: o.orderNumber,
@@ -57,7 +66,7 @@ export function toOrderDTO(o: OrderRowForDTO): OrderDTO {
     paymentStatus: o.paymentStatus as OrderDTO["paymentStatus"],
     paymentMethod: o.paymentMethod ?? null,
     total: o.total,
-    items: parseOrderItems(o.itemsJson),
+    items,
     notes: o.notes,
     createdAt: o.createdAt.toISOString(),
     tableId: o.tableId,
