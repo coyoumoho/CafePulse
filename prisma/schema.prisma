@@ -239,7 +239,7 @@ model Order {
   loyaltyDiscount    Float         @default(0)
   loyaltyPointsSpent Int           @default(0)
   total              Float
-  itemsJson          String
+  itemsJson          String        @db.LongText
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
   invoice            Invoice?
@@ -263,7 +263,7 @@ model Invoice {
   total       Float
   currency    String
   status      String    @default("UNPAID") // UNPAID | PAID
-  contentJson String
+  contentJson String    @db.LongText
   printedAt   DateTime?
   createdAt   DateTime  @default(now())
 
